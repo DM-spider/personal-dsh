@@ -1,0 +1,12 @@
+{
+  "name": "personal-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "个人工作平台：dsh 桌面版插件组合",
+  "packageManager": "pnpm@10",
+  "scripts": {
+    "check": "node scripts/check-syntax.mjs"
+  },
+  "workspaces": ["packages/*"]
+}

@@ -1,0 +1,3 @@
+- insert:
+    - id: feishu-lab
+      name: '@local/feishu-lab'

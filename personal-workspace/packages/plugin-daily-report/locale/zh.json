@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "报告",
+    "description": "把本机 dsh、Codex、Claude Code 的会话汇总成日报、周报、月报；日报可定时生成，正文可手改、定稿、复制。"
+  }
+}

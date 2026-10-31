@@ -1,0 +1,33 @@
+# Runtime data, local plugin settings and development previews
+.data/
+.fixtures/
+.lab/
+.drills/
+**/.report/
+**/.archive/
+**/.evolution/
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+__pycache__/
+*.pyc
+*.log
+
+# Credentials and machine-specific environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+.credentials*
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/

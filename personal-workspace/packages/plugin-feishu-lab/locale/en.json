@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Feishu Identity Workbench",
+    "description": "Shows the signed-in Feishu accounts in the window title bar; click one to switch the client to that account and bring it to the front. Double-click the account frame to open the full workbench."
+  }
+}

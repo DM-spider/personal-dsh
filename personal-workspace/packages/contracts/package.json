@@ -1,0 +1,13 @@
+{
+  "name": "@local/personal-workspace-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "跨插件共享的类型与常量；只放类型，不放业务状态，也不被运行时 import",
+  "exports": {
+    ".": "./index.d.ts",
+    "./run-record": "./run-record.d.ts"
+  },
+  "types": "./index.d.ts",
+  "files": ["*.d.ts"]
+}

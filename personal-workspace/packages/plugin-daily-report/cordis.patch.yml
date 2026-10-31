@@ -1,0 +1,7 @@
+- insert:
+    - id: daily-report
+      name: '@local/plugin-daily-report'
+      config:
+        dataRoot: 'D:\WorkingSet\PersonalDeepSeekHarness\.data'
+        root: 'D:\WorkingSet\PersonalDeepSeekHarness\.data\reports'
+        maxSessions: 200

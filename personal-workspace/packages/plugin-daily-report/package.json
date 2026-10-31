@@ -1,0 +1,37 @@
+{
+  "name": "@local/plugin-daily-report",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Daily, weekly and monthly work reports from local agent sessions, with configurable sources and outputs",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "codex-source.js",
+    "claude-source.js",
+    "project-scope.js",
+    "report-schedule.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

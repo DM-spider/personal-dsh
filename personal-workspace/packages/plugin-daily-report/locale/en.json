@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent Daily Report",
+    "description": "Reads today's events from local dsh sessions and drafts a Markdown daily report with completed work, in-progress items, problems, and traceable evidence."
+  }
+}

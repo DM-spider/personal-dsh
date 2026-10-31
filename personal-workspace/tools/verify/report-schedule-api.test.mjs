@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+
+test('real config and status routes isolate task settings and reject invalid cron atomically', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-report-cron-test-'))
+  try {
+    const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
+    for (const file of ['index.js','project-scope.js','report-schedule.js','codex-source.js','claude-source.js']) await copyFile(join(source,file),join(dir,file))
+    await writeFile(join(dir,'package.json'), '{"type":"module"}')
+    await mkdir(join(dir,'.report'))
+    await writeFile(join(dir,'.report','config.json'),JSON.stringify({sources:[],outputs:[join(dir,'reports')],projects:[],migrated:true,scopesMigrated:true,schedule:{enabled:true,cron:'15 20 * * *'}}))
+    const { apply } = await import(pathToFileURL(join(dir,'index.js')).href)
+    const routes = new Map()
+    apply({
+      sessionQuery: { listSessions: async()=>[] },
+      webServer: { register: definition=>{ routes.set(definition.path,definition.handler);return ()=>{} } },
+      effect(setup, name) { if(name!=='daily-report.scheduler')setup() },
+    }, {dataRoot:join(dir,'data'),root:join(dir,'reports')})
+    const request = async (url, body) => {
+      const req=Readable.from(body===undefined?[]:[Buffer.from(JSON.stringify(body))])
+      req.url=url;req.method=body===undefined?'GET':'POST'
+      const result={}
+      await routes.get(url.split('?')[0])(req,{writeHead(code){result.status=code},end(text){result.body=text?JSON.parse(text):null}})
+      return result
+    }
+    const config=await request('/report/config')
+    assert.equal(config.body.schedules.work.daily.enabled,true)
+    assert.equal(config.body.schedules.work.daily.cron,'15 20 * * *')
+    assert.equal(config.body.schedules.work.weekly.enabled,false)
+    const updates = await Promise.all([
+      request('/report/config',{schedule:{scope:'work',period:'weekly',enabled:true,cron:'0 1 * * 1'}}),
+      request('/report/config',{schedule:{scope:'study',period:'monthly',enabled:true,cron:'30 2 1 * *'}}),
+      request('/report/config',{schedule:{scope:'work',period:'monthly',enabled:true,cron:'15 1 1 * *'}}),
+    ])
+    for (const update of updates) assert.equal(update.status,200,JSON.stringify(update.body))
+    for(const scope of ['work','study'])for(const period of ['daily','weekly','monthly']){
+      const status=await request(`/report/status?scope=${scope}&period=${period}`)
+      assert.equal(status.status,200)
+      assert.equal(status.body.config.schedule.scope,scope)
+      assert.equal(status.body.config.schedule.period,period)
+      assert.equal(status.body.config.schedule.cron,status.body.config.schedules[scope][period].cron)
+      assert.ok(status.body.config.schedule.nextRunAt>Date.now())
+    }
+    const before=await readFile(join(dir,'.report','config.json'),'utf8')
+    const invalid=await request('/report/config',{schedule:{scope:'work',period:'weekly',cron:'99 99 * * *'}})
+    assert.equal(invalid.status,400)
+    assert.equal(invalid.body.error,'bad-cron')
+    assert.equal(await readFile(join(dir,'.report','config.json'),'utf8'),before)
+    const saved=JSON.parse(before)
+    assert.equal(saved.schedules.work.weekly.enabled,true)
+    assert.equal(saved.schedules.work.monthly.cron,'15 1 1 * *')
+    assert.equal(saved.schedules.study.monthly.enabled,true)
+    assert.equal(saved.schedules.work.daily.cron,'15 20 * * *')
+    assert.equal(saved.schedules.study.weekly.enabled,false)
+    assert.equal(saved.version,6)
+    const weekly=await request('/report/generate',{scope:'work',period:'weekly',key:'2026-W44'})
+    assert.equal(weekly.body.error,'no-daily','Summaries should require daily reports rather than active session sources')
+  }finally{
+    const absolute=resolve(dir)
+    assert.ok(absolute.startsWith(resolve(tmpdir())+sep)&&basename(absolute).startsWith('dsh-report-cron-test-'))
+    await rm(absolute,{recursive:true,force:true})
+  }
+})

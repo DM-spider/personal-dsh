@@ -1,0 +1,5 @@
+- insert:
+    - id: archive
+      name: '@local/plugin-archive'
+      config:
+        root: 'D:\WorkingSet\深水工作\文档库'
