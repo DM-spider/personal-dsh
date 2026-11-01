@@ -6,6 +6,7 @@
 **/.report/
 **/.archive/
 **/.evolution/
+**/.session-sync/
 
 # Dependencies and build output
 node_modules/

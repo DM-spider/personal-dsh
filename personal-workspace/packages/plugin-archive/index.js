@@ -1,3 +1,4 @@
+import { parseCron, cronMatches, nextCronAt } from './cron.js'
 /**
  * 文档归档插件 · 宿主半部（v0.3）
  *
@@ -16,7 +17,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 
 export const inject = ['webServer']
 
-const VERSION = '0.3.0'
+const VERSION = '0.3.2'
 const TZ = 'Asia/Shanghai'
 const LOCK_TTL_MS = 15 * 60_000
 const MAX_DEPTH = 12
@@ -59,17 +60,11 @@ const DEFAULT_SOURCES = [
 ]
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
-const timeFormat = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false })
 
 /** @param {Date} date */
 function dayOf(date) {
   const value = dayFormat.format(date)
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : new Date(date).toISOString().slice(0, 10)
-}
-
-/** @param {Date} date */
-function clockOf(date) {
-  return timeFormat.format(date)
 }
 
 function stamp(date) {
@@ -122,7 +117,7 @@ function defaultConfig(rt) {
     sources: DEFAULT_SOURCES,
     projects: DEFAULT_PROJECTS,
     extensions: DEFAULT_EXTENSIONS,
-    schedule: { enabled: false, time: '18:30' },
+    schedule: { enabled: false, cron: DEFAULT_CRON },
     versioning: { historyDays: 60 },
     window: { days: 31 },
   }
@@ -184,10 +179,7 @@ async function loadConfig(rt) {
         const value = String(item).toLowerCase()
         return value.startsWith('.') ? value : '.' + value
       })),
-    schedule: {
-      enabled: Boolean(raw.schedule && raw.schedule.enabled),
-      time: /^\d{2}:\d{2}$/.test(String((raw.schedule && raw.schedule.time) || '')) ? String(raw.schedule.time) : '18:30',
-    },
+    schedule: normalizeSchedule(raw.schedule),
     historyDays: Number((raw.versioning && raw.versioning.historyDays) || 60),
     windowDays: Math.max(1, Number((raw.window && raw.window.days) || 31)),
   }
@@ -274,7 +266,7 @@ function dateKeyOf(name, mtimeMs) {
     if (short) match = ['', '20' + short[1], short[2], short[3]]
   }
   if (match) {
-    const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])]
+    const [m, d] = [Number(match[2]), Number(match[3])]
     if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
       return `${match[1]}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
     }
@@ -735,25 +727,40 @@ async function purgeHistory(root, days, errors) {
 
 /* -------------------------------- 查询 -------------------------------- */
 
+/** 最近一次运行：按日期目录倒着找，今天没跑就取更早的一次。 */
 async function lastRunOf(p) {
   try {
-    const dir = join(p.runs, dayOf(new Date()))
-    const names = (await readdir(dir)).filter((name) => name.endsWith('.json')).sort()
-    if (names.length > 0) return JSON.parse(await readFile(join(dir, names[names.length - 1]), 'utf8'))
+    const days = (await readdir(p.runs)).filter((name) => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort()
+    for (let index = days.length - 1; index >= 0; index -= 1) {
+      const dir = join(p.runs, days[index])
+      const names = (await readdir(dir).catch(() => [])).filter((name) => name.endsWith('.json')).sort()
+      if (names.length > 0) return JSON.parse(await readFile(join(dir, names[names.length - 1]), 'utf8'))
+    }
   } catch (_error) {
-    /* 今天还没有运行 */
+    /* 还没跑过 */
   }
   return null
 }
 
+const DEFAULT_CRON = '30 18 * * *'
+
+/** 老的「18:30」这种时间点配置迁到 cron。 */
+function legacyCron(time) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(time || '').trim())
+  if (!match) return null
+  return Number(match[2]) + ' ' + Number(match[1]) + ' * * *'
+}
+
+function normalizeSchedule(raw) {
+  const text = String((raw && raw.cron) || '').trim() || legacyCron(raw && raw.time) || DEFAULT_CRON
+  const cron = parseCron(text)
+  return { enabled: Boolean(raw && raw.enabled), cron: cron ? cron.text : DEFAULT_CRON }
+}
+
 function nextRunAt(schedule) {
   if (!schedule || !schedule.enabled) return null
-  const [hh, mm] = schedule.time.split(':').map(Number)
-  const now = new Date()
-  const target = new Date(now)
-  target.setHours(hh, mm, 0, 0)
-  if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1)
-  return target.toISOString()
+  const at = nextCronAt(schedule.cron)
+  return at === null ? null : new Date(at).toISOString()
 }
 
 async function readStatus(rt) {
@@ -956,13 +963,15 @@ async function startScheduler(rt) {
       const cfg = await loadConfig(rt)
       if (!cfg.schedule.enabled) return
       if (cfg.roots.length === 0) return
+      const cron = parseCron(cfg.schedule.cron)
+      if (!cron) return
       const now = new Date()
-      if (clockOf(now) < cfg.schedule.time) return
+      if (!cronMatches(cron, now)) return
       const meta = layout(cfg.roots[0]).meta
       const state = await loadJson(join(meta, SCHEDULE_FILE), {})
-      const today = dayOf(now)
-      if (state.lastScheduledDay === today) return
-      await saveJson(join(meta, SCHEDULE_FILE), { ...state, lastScheduledDay: today, lastScheduledAt: now.toISOString() })
+      const minuteKey = dayOf(now) + 'T' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0')
+      if (state.lastScheduledMinute === minuteKey) return
+      await saveJson(join(meta, SCHEDULE_FILE), { ...state, lastScheduledMinute: minuteKey, lastScheduledAt: now.toISOString() })
       await runOnce(rt, 'scheduled')
     } catch (_error) {
       /* 定时失败不抛出，下一轮再试 */
@@ -1109,9 +1118,13 @@ export function apply(ctx, rawConfig) {
         }
         try {
           const cfg = await loadConfig(rt)
+          const cronText = parsed.cron === undefined ? cfg.schedule.cron : String(parsed.cron || '').trim()
+          if (!parseCron(cronText)) {
+            return send(res, 400, { ok: false, error: 'bad-cron', message: 'cron 表达式不合法，格式是「分 时 日 月 周」，例如 30 18 * * *。' })
+          }
           const next = {
             enabled: parsed.enabled === undefined ? cfg.schedule.enabled : Boolean(parsed.enabled),
-            time: /^\d{2}:\d{2}$/.test(String(parsed.time || '')) ? String(parsed.time) : cfg.schedule.time,
+            cron: parseCron(cronText).text,
           }
           const raw = (await loadJson(configPath(rt), {})) || {}
           raw.schedule = next

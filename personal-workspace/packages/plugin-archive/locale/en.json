@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Document Archive",
-    "description": "Read-only scan of already-downloaded work documents; copies verified duplicates into date/project folders and keeps an index. Never touches the originals."
+    "title": "Archive",
+    "description": "Document archive; cross-device Agent session collection ships as a separate plugin."
   }
 }

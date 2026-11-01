@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useState } = React
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     const PANEL_KEY = 'archive'
     const STATUS_URL = '/archive/status'
@@ -13,25 +13,14 @@ window.__ModuleLoader__.load({
     const CONFIG_URL = '/archive/config'
     const PROJECT_URL = '/archive/project'
 
-    const C = {
-      base: 'var(--dsw-alias-bg-base, #ffffff)',
-      layer1: 'var(--dsw-alias-bg-layer-1, #f7f8fa)',
-      border: 'var(--dsw-alias-border-l1, rgba(0,0,0,0.08))',
-      borderStrong: 'var(--dsw-alias-border-l2, rgba(0,0,0,0.16))',
-      text: 'var(--dsw-alias-label-primary, #111827)',
-      dim: 'var(--dsw-alias-label-secondary, #6b7280)',
-      faint: 'var(--dsw-alias-label-tertiary, rgba(17,24,39,0.45))',
-      brand: 'var(--dsw-alias-brand-primary, #2563eb)',
-      ok: 'var(--dsw-alias-state-success-primary, #10b981)',
-      warn: 'var(--dsw-alias-state-warn-primary, #f59e0b)',
-      err: 'var(--dsw-alias-state-error-primary, #ef4444)',
-    }
+    const { C, styles: BASE_STYLES, css: BASE_CSS, Section, Record, Switch, PathList, AddRow, Notice } = createPanelUI(React)
 
     async function callJson(url, init) {
       try {
         const res = await fetch(url, init)
-        if (!res.ok) return { ok: false, error: 'http-' + res.status }
-        return await res.json()
+        const result = await res.json().catch(() => null)
+        if (!res.ok) return { ...(result || {}), ok: false, error: result?.error || 'http-' + res.status }
+        return result || { ok: false, error: 'invalid-response' }
       } catch (error) {
         return { ok: false, error: 'network', message: String((error && error.message) || error) }
       }
@@ -99,117 +88,16 @@ window.__ModuleLoader__.load({
         groups[level].push(item)
       }
       const rows = []
-      if (groups.notice.length > 0) rows.push(h('div', { key: 'notice', style: S.issues }, '· 提示：' + issueText(groups.notice)))
+      if (groups.notice.length > 0) rows.push(h('div', { key: 'notice', style: { ...S.issues, color: C.dim } }, '· 提示：' + issueText(groups.notice)))
       if (groups.warn.length > 0) rows.push(h('div', { key: 'warn', style: { ...S.issues, color: C.warn } }, '· 注意：' + issueText(groups.warn)))
       if (groups.error.length > 0) rows.push(h('div', { key: 'error', style: { ...S.issues, color: C.err } }, '· 失败：' + issueText(groups.error)))
-      return h('div', null, rows)
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } }, rows)
     }
 
-    function Section(props) {
-      return h(
-        'section',
-        { style: S.section, className: 'pw-panel-section' },
-        h(
-          'div',
-          { style: S.head },
-          h(
-            'div',
-            { style: S.headText },
-            h('div', { style: S.sectionTitle }, props.title, props.badge ? h('span', { style: S.badge }, props.badge) : null, props.extra ? h('span', { style: { marginLeft: 4, display: 'inline-flex' } }, props.extra) : null),
-            props.desc ? h('div', { style: S.desc }, props.desc) : null,
-          ),
-          props.tools ? h('div', { style: S.tools }, props.tools) : null,
-        ),
-        props.body ? h('div', { style: S.body }, props.body) : null,
-      )
-    }
-
-    function Switch(props) {
-      const on = Boolean(props.checked)
-      return h(
-        'button',
-        {
-          type: 'button',
-          role: 'switch',
-          'aria-label': '定时归档',
-          'aria-checked': on,
-          onClick: props.onChange,
-          disabled: props.disabled,
-          style: {
-            width: 38,
-            height: 22,
-            borderRadius: 999,
-            border: 'none',
-            padding: 2,
-            cursor: props.disabled ? 'default' : 'pointer',
-            background: on ? C.brand : C.borderStrong,
-            opacity: props.disabled ? 0.5 : 1,
-            transition: 'background 140ms ease',
-            display: 'inline-flex',
-            alignItems: 'center',
-            flex: '0 0 auto',
-          },
-        },
-        h('span', {
-          style: {
-            width: 18,
-            height: 18,
-            borderRadius: '50%',
-            background: '#fff',
-            transform: on ? 'translateX(16px)' : 'translateX(0)',
-            transition: 'transform 140ms ease',
-            boxShadow: '0 1px 2px rgba(0,0,0,0.18)',
-          },
-        }),
-      )
-    }
-
-    function PathList(props) {
-      const { rows, empty, onRemove, removable } = props
-      if (rows.length === 0) return h('div', { style: S.empty }, empty)
-      return h(
-        'div',
-        { style: S.list, className: 'pw-path-list' },
-        rows.map((row) =>
-          h(
-            'div',
-            { key: row.path, style: S.pathField, className: 'pw-path-field pw-panel-path' },
-            h('span', { style: S.fieldPath }, row.path),
-            removable === false
-              ? null
-              : h('button', { type: 'button', className: 'pw-path-remove', style: { ...S.fieldAction, color: C.err }, 'aria-label': '移除', onClick: () => onRemove(row) }, '移除'),
-          ),
-        ),
-      )
-    }
-
-    function AddRow(props) {
-      const disabled = !props.value.trim() || props.busy
-      return h(
-        'div',
-        { style: { ...S.pathField, marginTop: 8 }, className: 'pw-path-field pw-path-add' },
-        h('input', {
-          type: 'text',
-          value: props.value,
-          placeholder: props.placeholder,
-          'aria-label': props.placeholder,
-          spellCheck: false,
-          onChange: (event) => props.onChange(event.target.value),
-          onKeyDown: (event) => {
-            if (event.key === 'Enter' && !disabled) props.onAdd()
-          },
-          style: S.pathInput,
-        }),
-        h('button', {
-          type: 'button',
-          className: 'pw-path-add-button',
-          'aria-label': '添加',
-          style: { ...S.fieldAction, color: C.brand, opacity: disabled ? 0.45 : 1, cursor: disabled ? 'default' : 'pointer' },
-          disabled,
-          onClick: props.onAdd,
-        }, '添加'),
-      )
-    }
+    const ARC_RULES = [
+      '.pw-arc-ghost:hover,.pw-arc-menu-item:hover{background:' + C.layer1 + '}',
+      '.pw-arc-add:hover{border-color:' + C.brand + ';color:' + C.brand + '}',
+    ].join('\n')
 
     function Workbench() {
       const [status, setStatus] = useState(null)
@@ -221,9 +109,14 @@ window.__ModuleLoader__.load({
       const [creatingFor, setCreatingFor] = useState(null)
       const [creatingName, setCreatingName] = useState('')
       const [creatingStandalone, setCreatingStandalone] = useState(false)
+      const [cronInput, setCronInput] = useState('')
+      const alive = useRef(true)
+      const loadSequence = useRef(0)
 
       const load = useCallback(async () => {
+        const sequence = ++loadSequence.current
         const result = await callJson(STATUS_URL)
+        if (!alive.current || sequence !== loadSequence.current) return
         if (!result.ok) {
           setNote({ tone: 'err', text: '读取状态失败：' + (result.error || '') })
           return
@@ -232,9 +125,10 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(() => {
+        alive.current = true
         load()
         const timer = window.setInterval(load, 20000)
-        return () => window.clearInterval(timer)
+        return () => { alive.current = false; window.clearInterval(timer) }
       }, [load])
 
       useEffect(() => {
@@ -248,17 +142,23 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('mousedown', onDown, true)
       }, [menuKey])
 
+      useEffect(() => {
+        if (note?.tone !== 'ok') return
+        const timer = window.setTimeout(() => setNote(current => current === note ? null : current), 4000)
+        return () => window.clearTimeout(timer)
+      }, [note])
+
       const run = useCallback(async () => {
         setBusy('run')
         setNote({ tone: 'info', text: '正在扫描来源文件夹并归档…' })
         const result = await callJson(RUN_URL, pointsTo({ trigger: 'manual' }))
-        setBusy('')
         if (!result.ok) {
           const friendly = result.error === 'busy'
             ? '归档任务正在进行，请稍后重试。'
             : result.message || '归档失败：' + (result.error || '')
           setNote({ tone: result.error === 'busy' || result.message ? 'warn' : 'err', text: friendly })
           await load()
+          setBusy('')
           return
         }
         const stats = (result.run && result.run.stats) || {}
@@ -271,34 +171,37 @@ window.__ModuleLoader__.load({
         ].filter(Boolean)
         setNote({ tone: stats.failed ? 'warn' : 'ok', text: '归档结束：' + parts.join(' · ') })
         await load()
+        setBusy('')
       }, [load])
 
       const toggleSchedule = useCallback(async () => {
         if (!status) return
         const next = !status.schedule.enabled
         setBusy('schedule')
-        const result = await callJson(SCHEDULE_URL, pointsTo({ enabled: next }))
-        setBusy('')
+        const result = await callJson(SCHEDULE_URL, pointsTo({ enabled: next, cron: cronInput.trim().replace(/\s+/g, ' ') }))
         if (!result.ok) {
           setNote({ tone: 'err', text: '定时设置失败：' + (result.error || '') })
+          setBusy('')
           return
         }
         setNote({ tone: 'ok', text: next ? '已开启定时归档' : '已关闭定时归档' })
         await load()
-      }, [status, load])
-
-      const setTime = useCallback(async (event) => {
-        const value = event.target.value
-        if (!/^\d{2}:\d{2}$/.test(value)) return
-        setBusy('schedule')
-        const result = await callJson(SCHEDULE_URL, pointsTo({ time: value }))
         setBusy('')
+      }, [status, load, cronInput])
+
+      const saveCron = useCallback(async () => {
+        const value = cronInput.trim().replace(/\s+/g, ' ')
+        if (!status || !value || value === status.schedule.cron) return
+        setBusy('schedule')
+        const result = await callJson(SCHEDULE_URL, pointsTo({ cron: value }))
         if (!result.ok) {
-          setNote({ tone: 'err', text: '定时设置失败：' + (result.error || '') })
+          setNote({ tone: 'err', text: result.error === 'bad-cron' ? (result.message || 'cron 表达式不合法') : '定时设置失败：' + (result.error || '') })
+          setBusy('')
           return
         }
         await load()
-      }, [load])
+        setBusy('')
+      }, [cronInput, load, status])
 
       const saveConfig = useCallback(async (patch) => {
         setBusy('config')
@@ -308,6 +211,7 @@ window.__ModuleLoader__.load({
           setNote({ tone: 'err', text: '保存失败：' + (result.error || '') })
           return false
         }
+        ++loadSequence.current
         setStatus(result)
         setNote({ tone: 'ok', text: '文件夹设置已保存' })
         return true
@@ -317,13 +221,14 @@ window.__ModuleLoader__.load({
         if (!projectId) return
         setBusy(key)
         const result = await callJson(ASSIGN_URL, pointsTo({ key, projectId }))
-        setBusy('')
         if (!result.ok) {
           setNote({ tone: 'err', text: '分类失败：' + (result.error || '') })
+          setBusy('')
           return
         }
         setNote({ tone: 'ok', text: '已归入「' + result.project + '」' })
         await load()
+        setBusy('')
       }, [load])
 
       const roots = (status && status.roots) || []
@@ -333,21 +238,26 @@ window.__ModuleLoader__.load({
       const pending = (status && status.pending) || []
       const last = status && status.lastRun
       const stats = (last && last.stats) || {}
-      const schedule = (status && status.schedule) || { enabled: false, time: '18:30' }
+      const schedule = (status && status.schedule) || { enabled: false, cron: '30 18 * * *' }
+      const scheduleCron = schedule.cron || ''
+      useEffect(() => {
+        setCronInput(scheduleCron)
+      }, [scheduleCron])
 
       const createProject = useCallback(async (name) => {
         const value = String(name || '').trim()
         if (!value) return null
         setBusy('project')
         const result = await callJson(PROJECT_URL, pointsTo({ name: value }))
-        setBusy('')
         if (!result.ok) {
           const text = result.error === 'exists' ? '已存在同名文件夹' : result.error === 'reserved-name' ? '该名称由系统保留，请使用其他名称' : result.error === 'bad-name' ? '文件夹名称无效，请重新输入' : result.error
           setNote({ tone: 'err', text: '新建文件夹失败：' + text })
+          setBusy('')
           return null
         }
         setNote({ tone: 'ok', text: '已新建「' + result.project.name + '」' })
         await load()
+        setBusy('')
         return result.project
       }, [load])
 
@@ -407,33 +317,8 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: S.root, className: 'pw-arc' },
-        h('style', null, [
-              '.pw-arc *{box-sizing:border-box}',
-              '.pw-arc button,.pw-arc input,.pw-arc summary{transition:background .15s,border-color .15s,box-shadow .15s}',
-              '.pw-arc button:focus-visible,.pw-arc summary:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:3px}',
-              '.pw-arc input:focus-visible{outline:none}',
-              '.pw-arc button:disabled{opacity:.45;cursor:default}',
-              '.pw-arc .pw-panel-stats>span{min-width:96px;flex:1;padding:12px 16px;background:' + C.layer1 + ';border-radius:8px}',
-              '.pw-arc details[open]>summary{color:' + C.text + '}',
-              '@container (max-width:600px){.pw-arc .pw-panel-shell{padding:24px 16px 40px!important}.pw-arc .pw-panel-section{padding:18px!important}.pw-arc .pw-panel-path{gap:8px}.pw-arc .pw-report-toolbar{gap:14px!important}.pw-arc .pw-report-file{flex-wrap:wrap}.pw-arc .pw-report-file>span[title]{flex-basis:70%}}',
-
-          '.pw-arc .pw-path-remove{opacity:0;pointer-events:none}',
-          '.pw-arc .pw-path-add:focus-within{box-shadow:inset 0 0 0 1px ' + C.border + '}',
-          '.pw-arc .pw-path-add-button:focus-visible{outline:none;box-shadow:inset 0 0 0 1px ' + C.border + '}',
-          '.pw-arc .pw-path-field:hover .pw-path-remove,.pw-arc .pw-path-field:focus-within .pw-path-remove{opacity:1;pointer-events:auto}',
-          '.pw-arc .pw-path-field button:hover:not(:disabled){background:' + C.base + '}',
-          '.pw-arc .pw-path-list>.pw-path-field{position:relative}',
-          '.pw-arc .pw-path-list>.pw-path-field+.pw-path-field::before{content:"";position:absolute;left:0;right:0;top:-8px;border-top:1px dashed ' + C.border + ';pointer-events:none}',
-          '@media(hover:none){.pw-arc .pw-path-remove{opacity:1;pointer-events:auto}}',
-          '.pw-arc button{font-family:inherit}',
-          '.pw-arc button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:2px}',
-          '.pw-arc-ghost:hover{background:var(--dsw-alias-bg-layer-1,#f7f8fa);border-color:var(--dsw-alias-border-l2,rgba(0,0,0,.16))}',
-          '.pw-arc-remove{color:var(--dsw-alias-label-secondary,#6b7280);border-color:transparent;background:transparent}',
-          '.pw-arc-remove:hover{color:var(--dsw-alias-state-error-primary,#ef4444);border-color:var(--dsw-alias-state-error-primary,#ef4444);background:var(--dsw-alias-bg-layer-1,#f7f8fa)}',
-          '.pw-arc-menu-item:hover{background:var(--dsw-alias-bg-layer-1,#f7f8fa)}',
-          '.pw-arc-add:hover{border-color:var(--dsw-alias-brand-primary,#2563eb);color:var(--dsw-alias-brand-primary,#2563eb)}',
-        ].join('')),
+        { style: S.root, className: 'pw-panel pw-arc' },
+        h('style', null, BASE_CSS + ARC_RULES),
         h(
           'div',
           { style: S.shell, className: 'pw-panel-shell' },
@@ -442,73 +327,64 @@ window.__ModuleLoader__.load({
             { style: S.header },
             h('div', { style: S.headerTop },
               h('div', null,
-                h('div', { style: S.title }, '文档归档'),
-                h('div', { style: S.subtitle }, '从来源文件夹收集文档并按项目归档'),
+                h('h1', { style: S.title }, '文档归档'),
               ),
-              h('button', { type: 'button', style: S.primary, disabled: busy === 'run', onClick: run }, busy === 'run' ? '归档中…' : '立即归档'),
+              h('button', { type: 'button', style: S.primary, disabled: Boolean(busy) || !status, onClick: run }, busy === 'run' ? '归档中…' : '立即归档'),
             ),
             h('div', { style: S.metaLine }, metaLine),
           ),
 
-          note
-            ? h('div', {
-                role: 'status', 'aria-live': 'polite',
-                style: {
-                  ...S.note,
-                  color: note.tone === 'err' ? C.err : note.tone === 'warn' ? C.warn : note.tone === 'ok' ? C.ok : C.dim,
-                  borderColor: note.tone === 'err' ? C.err : note.tone === 'warn' ? C.warn : C.border,
-                },
-              }, note.text)
-            : null,
+          h(Notice, { note }),
 
           h(Section, {
-            title: '定时归档',
-            desc: schedule.enabled && schedule.nextRunAt ? '系统将在 ' + when(schedule.nextRunAt) + ' 自动归档' : '开启后会每天在设定时间自动归档',
+            title: '定时任务',
+            meta: schedule.enabled && schedule.nextRunAt ? '下次运行：' + when(schedule.nextRunAt) : null,
             tools: [
               h('input', {
-                key: 'time',
-                type: 'time',
-                value: schedule.time,
-                disabled: busy === 'schedule',
-                onChange: setTime,
-                style: S.time,
-                'aria-label': '每天归档时间',
+                key: 'cron',
+                type: 'text',
+                spellCheck: false,
+                placeholder: '30 18 * * *',
+                value: cronInput,
+                disabled: Boolean(busy),
+                onChange: (event) => setCronInput(event.target.value),
+                onBlur: (event) => { if (event.relatedTarget?.getAttribute('role') !== 'switch') saveCron() },
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter') event.currentTarget.blur()
+                },
+                style: { ...S.time, width: 152, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace' },
+                'aria-label': 'cron 表达式',
               }),
-              h(Switch, { key: 'switch', checked: schedule.enabled, disabled: busy === 'schedule', onChange: toggleSchedule }),
+              h(Switch, { key: 'switch', checked: schedule.enabled, disabled: Boolean(busy), onChange: toggleSchedule }),
             ],
           }),
 
-          h(Section, {
+          h(Record, {
             title: '最近归档',
-            desc: last
-              ? when(last.finishedAt) + ' 的归档任务耗时 ' + (last.durationMs || 0) + ' ms 并' + ({ succeeded: '成功完成', partial: '部分完成', failed: '执行失败' }[last.status] || '执行结束')
-              : '暂无归档记录',
-            body: last
-              ? h(
-                  'div',
-                  null,
-                  h('div', { style: S.statLine, className: 'pw-panel-stats' },
-                    h('span', null, '扫描 ', h('b', { style: S.num }, String(stats.scanned || 0))),
-                    h('span', null, '新增 ', h('b', { style: S.num }, String(stats.added || 0))),
-                    h('span', null, '更新 ', h('b', { style: S.num }, String(stats.updated || 0))),
-                    h('span', null, '重复 ', h('b', { style: S.num }, String(stats.duplicates || 0))),
-                    h('span', null, '失败 ', h('b', { style: { ...S.num, color: stats.failed ? C.err : C.text } }, String(stats.failed || 0))),
-                  ),
-                  issueLines(last.errors),
-                )
-              : null,
+            time: last ? when(last.finishedAt) : null,
+            status: last ? ({ succeeded: '已完成', partial: '部分完成', failed: '执行失败' }[last.status] || '执行结束') : null,
+            tone: last?.status === 'failed' ? 'err' : last?.status === 'partial' ? 'warn' : null,
+            empty: status ? '暂无归档记录' : '读取中…',
+            stats: last ? [
+              { label: '扫描', value: stats.scanned || 0 },
+              { label: '新增', value: stats.added || 0 },
+              { label: '更新', value: stats.updated || 0 },
+              { label: '重复', value: stats.duplicates || 0 },
+              { label: '失败', value: stats.failed || 0, tone: stats.failed ? 'err' : null },
+            ] : [],
+            body: last ? issueLines(last.errors) : null,
           }),
 
           h(Section, {
             title: '待分类文件',
             badge: status && status.pendingCount ? String(status.pendingCount) : null,
-            desc: status && status.pendingCount ? '选择项目文件夹即可完成这些文件的分类' : null,
             tools: h(
               'button',
               {
                 type: 'button',
                 className: 'pw-arc-add',
                 style: S.iconButton,
+                disabled: Boolean(busy),
                 'aria-label': '新建文件夹',
                 onClick: () => {
                   setCreatingFor(null)
@@ -538,7 +414,7 @@ window.__ModuleLoader__.load({
                           },
                           style: S.input,
                         }),
-                        h('button', { type: 'button', className: 'pw-arc-ghost', style: { ...S.ghost, opacity: busy === 'project' ? 0.6 : 1 }, disabled: busy === 'project', onClick: addStandalone }, '创建'),
+                        h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, disabled: Boolean(busy), onClick: addStandalone }, '创建'),
                         h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, onClick: () => setCreatingStandalone(false) }, '取消'),
                       )
                     : null,
@@ -564,7 +440,7 @@ window.__ModuleLoader__.load({
                               type: 'button',
                               className: 'pw-arc-ghost',
                               style: { ...S.dropdown, opacity: busy === item.key ? 0.6 : 1 },
-                              disabled: busy === item.key,
+                              disabled: Boolean(busy),
                               onClick: () => setMenuKey(menuKey === item.key ? null : item.key),
                             },
                             h('span', null, busy === item.key ? '分类中…' : '选择文件夹'),
@@ -582,6 +458,7 @@ window.__ModuleLoader__.load({
                                       type: 'button',
                                       className: 'pw-arc-menu-item',
                                       style: S.menuItem,
+                                      disabled: Boolean(busy),
                                       onClick: () => {
                                         setMenuKey(null)
                                         assign(item.key, project.id)
@@ -598,6 +475,7 @@ window.__ModuleLoader__.load({
                                     type: 'button',
                                     className: 'pw-arc-menu-item',
                                     style: { ...S.menuItem, color: C.brand },
+                                    disabled: Boolean(busy),
                                     onClick: () => {
                                       setMenuKey(null)
                                       setCreatingFor(item.key)
@@ -626,29 +504,29 @@ window.__ModuleLoader__.load({
                               },
                               style: S.input,
                             }),
-                            h('button', { type: 'button', className: 'pw-arc-ghost', style: { ...S.ghost, opacity: busy === 'project' ? 0.6 : 1 }, disabled: busy === 'project', onClick: confirmNewProject }, '创建并分类'),
+                            h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, disabled: Boolean(busy), onClick: confirmNewProject }, '创建并分类'),
                             h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, onClick: () => setCreatingFor(null) }, '取消'),
                           )
                         : null,
                     ),
                   ),
                 )
-              : h('div', { style: S.empty }, !status ? '正在读取待分类文件…' : '暂无待分类文件'),
+              : null,
           }),
 
           h('details', { style: S.settings },
             h('summary', { style: S.settingsSummary }, '来源与存储设置'),
             h(Section, {
               title: '来源文件夹',
-              desc: '将这些文件夹中最近 ' + ((status && status.windowDays) || 31) + ' 天内的文件复制到归档目录',
+              desc: '采集最近 ' + ((status && status.windowDays) || 31) + ' 天的文件',
               body: h(
                 'div',
                 null,
                 h(PathList, {
+                  busy: Boolean(busy),
                   rows: sources.map((item) => ({
                     path: item.path,
                     readable: item.readable,
-                    meta: item.readable ? '已归档 ' + item.files + ' 份' : '无法访问',
                   })),
                   empty: '尚未添加来源文件夹',
                   onRemove: removeSource,
@@ -656,7 +534,7 @@ window.__ModuleLoader__.load({
                 h(AddRow, {
                   value: newSource,
                   placeholder: 'D:\\某个文件夹',
-                  busy: busy === 'config',
+                  busy: Boolean(busy),
                   onChange: setNewSource,
                   onAdd: addSource,
                 }),
@@ -665,16 +543,15 @@ window.__ModuleLoader__.load({
 
             h(Section, {
               title: '归档保存位置',
-              desc: '归档文档以首个文件夹为主要保存位置并同步到其余文件夹',
+              desc: '首个目录为主要位置，其余保存副本',
               body: h(
                 'div',
                 null,
                 h(PathList, {
+                  busy: Boolean(busy),
                   rows: roots.map((item) => ({
                     path: item.path,
                     readable: item.readable,
-                    tag: item.primary ? '主要位置' : '同步副本',
-                    meta: item.readable ? item.files + ' 份文档' : '无法访问',
                   })),
                   empty: '尚未设置归档保存位置',
                   onRemove: removeRoot,
@@ -682,7 +559,7 @@ window.__ModuleLoader__.load({
                 h(AddRow, {
                   value: newRoot,
                   placeholder: 'E:\\备份\\文档库',
-                  busy: busy === 'config',
+                  busy: Boolean(busy),
                   onChange: setNewRoot,
                   onAdd: addRoot,
                 }),
@@ -694,66 +571,308 @@ window.__ModuleLoader__.load({
     }
 
     const S = {
-      pathField: { display: 'flex', alignItems: 'center', gap: 12, minHeight: 42, padding: '6px 8px 6px 12px', borderRadius: 8, background: C.layer1 },
-      fieldPath: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: 22 + 'px', color: C.text, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', overflowWrap: 'anywhere' },
-      fieldAction: { width: 56, height: 30, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: '1px solid ' + C.border, borderRadius: 6, background: C.base, color: C.dim, fontSize: 12, fontFamily: 'inherit', lineHeight: '20px', cursor: 'pointer', flex: '0 0 auto' },
-      pathInput: { flex: 1, minWidth: 0, border: 'none', background: 'transparent', color: C.text, padding: 0, height: 26, fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', boxSizing: 'border-box' },
-      subtitle: { marginTop: 8, fontSize: 12, color: C.dim, lineHeight: 1.8 },
-      headerTop: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' },
-      settings: { marginTop: 28 },
-      settingsSummary: { cursor: 'pointer', fontSize: 13, fontWeight: 550, color: C.dim, padding: '4px 0 18px', userSelect: 'none' },
-      root: { height: '100%', overflow: 'auto', background: C.layer1, color: C.text, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, containerType: 'inline-size' },
-      shell: { maxWidth: 1040, margin: '0 auto', padding: '36px 36px 64px', boxSizing: 'border-box', width: '100%' },
-      header: { paddingBottom: 24 },
-      title: { fontSize: 26, fontWeight: 650, letterSpacing: '-0.04em', lineHeight: 1.3 },
-      sectionTitle: { fontSize: 14, fontWeight: 600, lineHeight: '24px', display: 'flex', alignItems: 'center' },
-      metaLine: { marginTop: 8, fontSize: 12, color: C.dim },
-      note: { fontSize: 12, border: '1px solid', borderRadius: 10, padding: '12px 16px', marginBottom: 16, background: C.base, overflowWrap: 'anywhere' },
-      section: { padding: 24, marginBottom: 16, border: '1px solid ' + C.border, borderRadius: 14, background: C.base, minWidth: 0 },
-      head: { display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' },
-      headText: { flex: '1 1 200px', minWidth: 0 },
-      badge: { minWidth: 18, height: 18, padding: '0 6px', borderRadius: 999, background: C.warn, color: '#fff', fontSize: 11, lineHeight: '18px', textAlign: 'center', fontWeight: 500, marginLeft: 8 },
-      desc: { marginTop: 4, fontSize: 12, color: C.dim, lineHeight: 1.8, maxWidth: 640 },
-      tools: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flex: '0 0 auto', flexWrap: 'wrap' },
-      body: { marginTop: 18 },
-      primary: { border: '1px solid ' + C.brand, background: C.brand, color: '#fff', borderRadius: 9, padding: '0 20px', height: 38, fontSize: 13, fontWeight: 550, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
-      ghost: { border: '1px solid ' + C.borderStrong, background: C.base, color: C.text, borderRadius: 8, padding: '0 14px', height: 34, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
-      time: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '0 10px', height: 34, fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' },
-      removeBtn: { height: 30, padding: '0 9px', borderRadius: 6, borderWidth: 1, borderStyle: 'solid', background: 'transparent', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', flex: '0 0 auto' },
-      iconButton: { height: 32, padding: '0 12px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid ' + C.borderStrong, background: C.base, color: C.dim, borderRadius: 8, fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' },
-      list: { display: 'flex', flexDirection: 'column', gap: 16 },
-      row: { display: 'flex', alignItems: 'center', gap: 10, padding: '12px 0', borderBottom: '1px solid ' + C.border, flexWrap: 'wrap' },
-      empty: { fontSize: 12, color: C.dim, padding: '18px 16px', background: C.layer1, border: '1px dashed ' + C.borderStrong, borderRadius: 8, lineHeight: 1.8 },
-      dot: { width: 6, height: 6, borderRadius: '50%', flex: '0 0 auto' },
-      path: { flex: '1 1 200px', minWidth: 0, fontSize: 13, fontWeight: 500, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace' },
-      meta: { fontSize: 11, color: C.dim, flex: '0 0 auto' },
-      tag: { fontSize: 10, color: C.dim, background: C.layer1, border: '1px solid ' + C.border, borderRadius: 5, padding: '1px 6px', lineHeight: '18px', flex: '0 0 auto' },
-
-      removeSpacer: { width: 58, flex: '0 0 auto' },
+      ...BASE_STYLES,
+      iconButton: BASE_STYLES.ghost,
       createRow: { display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0 10px' },
-      input: { flex: 1, minWidth: 0, border: '1px solid ' + C.border, background: C.base, color: C.text, borderRadius: 8, padding: '0 12px', height: 36, fontSize: 12, fontFamily: 'inherit', boxSizing: 'border-box' },
       pendingList: { marginTop: 4, borderTop: '1px solid ' + C.border },
       pendingItem: { borderBottom: '1px solid ' + C.border },
       pendingRow: { display: 'flex', alignItems: 'center', gap: 16, padding: '16px 0' },
       pendingMain: { flex: 1, minWidth: 0 },
       pendingName: { fontSize: 13, fontWeight: 500, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       pendingMeta: { marginTop: 3, fontSize: 11, color: C.faint },
-      dropdown: { display: 'inline-flex', alignItems: 'center', gap: 6, height: 34, padding: '0 12px', border: '1px solid ' + C.border, background: C.base, color: C.text, borderRadius: 8, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
+      dropdown: { ...BASE_STYLES.ghost, display: 'inline-flex', alignItems: 'center', gap: 6 },
       chevron: { fontSize: 10, color: C.faint, lineHeight: 1 },
       menu: { position: 'absolute', top: 40, right: 0, width: 216, maxHeight: 280, overflowY: 'auto', background: C.base, border: '1px solid ' + C.border, borderRadius: 10, boxShadow: '0 10px 30px rgba(0,0,0,0.14)', padding: 4, zIndex: 30, display: 'flex', flexDirection: 'column', gap: 1 },
       menuItem: { display: 'flex', alignItems: 'center', gap: 12, width: '100%', border: 'none', background: 'transparent', color: C.text, textAlign: 'left', padding: '7px 10px', borderRadius: 6, fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' },
       menuName: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       menuCount: { fontSize: 11, color: C.faint, flex: '0 0 auto' },
       menuDivider: { height: 1, background: C.border, margin: '4px 2px' },
-      statLine: { display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 12, color: C.dim, alignItems: 'stretch' },
-      num: { display: 'block', fontSize: 25, fontWeight: 600, letterSpacing: '-0.04em', color: C.text, marginTop: 4, lineHeight: 1.3, fontVariantNumeric: 'tabular-nums' },
-      issues: { marginTop: 6, fontSize: 11, color: C.faint, lineHeight: 1.7 },
+      syncForm: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
+      syncField: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 },
+      syncLabel: { width: 76, flex: '0 0 76px', fontSize: 12, color: C.dim },
     }
+
+    function SessionSyncPanel() {
+      const labels = { dsh: 'DSH', codex: 'Codex', claude: 'Claude Code', workbuddy: 'WorkBuddy' }
+      const [state, setState] = useState(null)
+      const [busy, setBusy] = useState('')
+      const [note, setNote] = useState(null)
+      const [newPath, setNewPath] = useState('')
+      const [newRepository, setNewRepository] = useState('')
+      const [cronDraft, setCronDraft] = useState(null)
+      const writing = useRef(false)
+      const revision = useRef(0)
+      const loadSequence = useRef(0)
+      const running = useRef(false)
+      const alive = useRef(true)
+      const refresh = useCallback(async () => {
+        if (writing.current) return
+        const version = revision.current
+        const sequence = ++loadSequence.current
+        const next = await callJson('/session-sync/status')
+        if (!alive.current || writing.current || version !== revision.current || sequence !== loadSequence.current) return
+        if (!next.ok) { setNote({ tone: 'err', text: next.message || next.error || '读取会话状态失败' }); return }
+        setState(next)
+      }, [])
+      useEffect(() => {
+        alive.current = true
+        refresh()
+        const timer = window.setInterval(refresh, 20_000)
+        return () => { alive.current = false; window.clearInterval(timer) }
+      }, [refresh])
+      useEffect(() => {
+        if (note?.tone !== 'ok') return
+        const timer = window.setTimeout(() => setNote(current => current === note ? null : current), 4000)
+        return () => window.clearTimeout(timer)
+      }, [note])
+      const blocked = Boolean(busy || state?.busy)
+      const save = async patch => {
+        if (writing.current || running.current || state?.busy) return false
+        writing.current = true
+        revision.current++
+        setBusy('config')
+        try {
+          const result = await callJson('/session-sync/config', pointsTo(patch))
+          if (!alive.current) return false
+          if (!result.ok) { setNote({ tone: 'err', text: result.message || result.error || '配置保存失败' }); return false }
+          setState(current => ({ ...current, config: result.config }))
+          if ('cron' in patch) setCronDraft(null)
+          setNote(null)
+          return true
+        } finally {
+          writing.current = false
+          revision.current++
+          if (alive.current) {
+            await refresh()
+            setBusy('')
+          }
+        }
+      }
+      const run = async () => {
+        if (running.current || writing.current || state?.busy) return
+        running.current = true
+        setBusy('run')
+        setNote({ tone: 'info', text: '正在同步会话…' })
+        try {
+          const result = await callJson('/session-sync/run', pointsTo())
+          setNote({ tone: result.ok ? 'ok' : 'warn', text: result.message || (result.ok ? '同步完成' : result.error || '部分来源读取失败，请查看执行结果') })
+          await refresh()
+        } finally { running.current = false; setBusy('') }
+      }
+      const addSource = async () => {
+        const path = newPath.trim()
+        if (!path) return
+        const key = value => String(value).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        if (state.config.sources.some(source => key(source.path) === key(path))) { setNote({ tone: 'warn', text: '这个目录已经添加过了' }); return }
+        if (await save({ sources: [...state.config.sources, { path, enabled: true }] })) setNewPath('')
+      }
+      const addRepository = async () => {
+        const path = newRepository.trim()
+        if (path && await save({ repository: path })) setNewRepository('')
+      }
+      if (!state) return h('div', { style: S.root, className: 'pw-panel' }, h('style', null, BASE_CSS),
+        h('div', { style: S.shell, className: 'pw-panel-shell' }, h('h1', { style: S.title }, '会话同步'), h('div', { style: S.empty }, '正在读取设置…'), h(Notice, { note })))
+      const config = state.config
+      const collector = config.role === 'collector'
+      const last = state.last
+      const cron = cronDraft ?? config.cron
+      const saveCron = () => {
+        const value = cron.trim().replace(/\s+/g, ' ')
+        if (value !== config.cron) save({ cron: value })
+      }
+      return h('div', { style: S.root, className: 'pw-panel pw-arc' },
+        h('style', null, BASE_CSS + ARC_RULES),
+        h('div', { style: S.shell, className: 'pw-panel-shell' },
+          h('header', { style: S.header },
+            h('div', { style: S.headerTop },
+              h('div', null, h('h1', { style: S.title }, '会话同步'),
+                h('div', { style: S.subtitle }, collector ? '收集端' : '上传端 · 最近 30 天')),
+              h('button', { type: 'button', style: S.primary, disabled: blocked || !config.repository, onClick: run }, running.current || state.busy ? '同步中…' : collector ? '立即拉取' : '立即上传'))),
+          h(Notice, { note }),
+          h(Section, {
+            title: '定时任务',
+            meta: config.enabled && state.nextAt ? '下次运行：' + when(state.nextAt) : null,
+            tools: [
+              h('input', { key: 'cron', style: S.cron, 'aria-label': 'cron 表达式', value: cron, spellCheck: false, disabled: blocked, onChange: event => setCronDraft(event.target.value),
+                onBlur: event => { if (event.relatedTarget?.getAttribute('role') !== 'switch') saveCron() }, onKeyDown: event => { if (event.key === 'Enter') event.currentTarget.blur() } }),
+              h(Switch, { key: 'switch', label: '定时同步', checked: config.enabled, disabled: blocked || !config.repository,
+                onChange: () => save({ cron: cron.trim().replace(/\s+/g, ' '), enabled: !config.enabled }) }),
+            ],
+          }),
+          h(Record, {
+            title: '最近同步',
+            time: last ? when(last.endedAt) : null,
+            status: last ? (last.ok ? '已完成' : '未全部完成') : null,
+            tone: last && !last.ok ? 'warn' : null,
+            empty: '尚未执行同步',
+            stats: !collector ? [
+              last?.role === 'uploader' && last.sessions !== undefined ? { label: '会话', value: last.sessions } : null,
+              last?.role === 'uploader' && last.messages !== undefined ? { label: '新增消息', value: last.messages } : null,
+              state.pendingMessages > 0 ? { label: '待上传消息', value: state.pendingMessages } : null,
+            ] : [],
+            body: [
+              state.repositoryError ? h('div', { style: S.issues, role: 'alert' }, state.repositoryError) : null,
+              last && !last.ok ? h('div', { style: S.issues, role: 'alert' }, last.message || '部分来源读取失败，请检查下方设置') : null,
+              last?.errors?.length ? h('div', { style: S.issues }, last.errors.map(error => [labels[error.source] || error.source, error.message].filter(Boolean).join('：')).join('；')) : null,
+              last?.warnings?.length ? h('div', { style: { ...S.issues, color: C.dim } }, '另有 ' + last.warnings.length + ' 个会话不在项目根目录内，已跳过') : null,
+            ],
+          }),
+          h('section', { className: 'pw-panel-section pw-sync-settings', 'aria-labelledby': 'sync-settings-title', style: S.section },
+            h('h2', { id: 'sync-settings-title', style: { ...S.sectionTitle, marginBottom: 12 } }, '同步设置'),
+            h('div', { style: S.syncForm, className: 'pw-sync-form' },
+                h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-role', style: S.syncLabel }, '本机角色'),
+                  h('select', { id: 'sync-role', value: config.role, disabled: blocked, style: { ...S.input, background: C.layer1, fontFamily: 'inherit', flex: '0 1 160px', width: 160 }, onChange: event => save({ role: event.target.value }) },
+                    h('option', { value: 'collector' }, '收集端'), h('option', { value: 'uploader' }, '上传端'))),
+                h('div', { style: S.syncField },
+                  h('span', { style: S.syncLabel }, '会话仓库'),
+                  h('div', { style: { flex: 1, minWidth: 0 } }, config.repository
+                    ? h(PathList, { rows: [{ path: config.repository }], busy: blocked, onRemove: () => save({ repository: '', enabled: false }) })
+                    : h(AddRow, { value: newRepository, placeholder: '填写会话仓库目录', busy: blocked, onChange: setNewRepository, onAdd: addRepository })))),
+            config.role === 'uploader' ? h('div', { className: 'pw-sync-sources', style: { marginTop: 16, paddingTop: 12, borderTop: '1px solid ' + C.border } },
+                h('h2', { style: { ...S.sectionTitle, marginBottom: 8 } }, '会话来源'),
+                h('div', { style: S.list, className: 'pw-path-list' }, config.sources.map((source, index) => h('div', { key: source.kind + ':' + source.path, style: S.pathRow, className: 'pw-path-row pw-source-row' },
+                  h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
+                    h('span', { style: S.fieldPath }, source.kind === 'dsh' ? 'DSH 会话记录' : source.path)),
+                  h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', disabled: blocked, 'aria-label': '移除 ' + (labels[source.kind] || source.path), onClick: () => save({ sources: config.sources.filter((_, position) => position !== index) }) }, '移除')))),
+                h(AddRow, { value: newPath, placeholder: '填写会话目录', busy: blocked, onChange: setNewPath, onAdd: addSource }),
+                !config.sources.some(source => source.kind === 'dsh') ? h('button', { type: 'button', style: { ...S.ghost, marginTop: 8 }, disabled: blocked,
+                  onClick: () => save({ sources: [...config.sources, { kind: 'dsh', path: '', enabled: true }] }) }, '添加 DSH 会话') : null,
+            ) : null),
+        ))
+    }
+
+    // Shared panel primitives. Kept identical in both self-contained client bundles.
+    function createPanelUI(React) {
+      const h = React.createElement
+      const C = {
+        base: 'var(--dsw-alias-bg-base, #ffffff)',
+        layer1: 'var(--dsw-alias-bg-layer-1, #f7f8fa)',
+        layer2: 'var(--dsw-alias-bg-layer-2, #eef0f4)',
+        border: 'var(--dsw-alias-border-l1, rgba(0,0,0,0.08))',
+        borderStrong: 'var(--dsw-alias-border-l2, rgba(0,0,0,0.16))',
+        text: 'var(--dsw-alias-label-primary, #111827)',
+        dim: 'var(--dsw-alias-label-secondary, #6b7280)',
+        faint: 'var(--dsw-alias-label-tertiary, rgba(17,24,39,0.45))',
+        brand: 'var(--dsw-alias-brand-primary, #2563eb)',
+        ok: 'var(--dsw-alias-state-success-primary, #10b981)',
+        warn: 'var(--dsw-alias-state-warn-primary, #f59e0b)',
+        err: 'var(--dsw-alias-state-error-primary, #ef4444)',
+      }
+      const mono = 'ui-monospace, SFMono-Regular, Consolas, monospace'
+      const S = {
+        input: { flex: 1, minWidth: 0, border: '1px solid ' + C.border, background: C.base, color: C.text, borderRadius: 8, padding: '0 12px', height: 36, fontSize: 12, fontFamily: 'inherit', boxSizing: 'border-box' },
+        root: { height: '100%', overflow: 'auto', scrollbarGutter: 'stable', overflowAnchor: 'none', background: C.layer1, color: C.text, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, containerType: 'inline-size' },
+        shell: { maxWidth: 1040, margin: '0 auto', padding: '36px 36px 64px', boxSizing: 'border-box', width: '100%' },
+        header: { paddingBottom: 24 },
+        headerTop: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' },
+        title: { margin: 0, fontSize: 26, fontWeight: 650, letterSpacing: '-0.04em', lineHeight: 1.3 },
+        subtitle: { marginTop: 8, fontSize: 12, color: C.dim, lineHeight: 1.8 },
+        metaLine: { marginTop: 8, fontSize: 12, color: C.dim },
+        section: { padding: 24, marginBottom: 16, border: '1px solid ' + C.border, borderRadius: 14, background: C.base, minWidth: 0 },
+        head: { display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' },
+        headText: { flex: '1 1 180px', minWidth: 0 },
+        sectionTitle: { margin: 0, fontSize: 14, fontWeight: 600, lineHeight: '24px', display: 'flex', alignItems: 'center' },
+        desc: { marginTop: 4, fontSize: 12, color: C.dim, lineHeight: 1.8, maxWidth: 640 },
+        tools: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
+        body: { marginTop: 18 },
+        primary: { border: '1px solid ' + C.brand, background: C.brand, color: '#fff', borderRadius: 9, padding: '0 20px', height: 38, minWidth: 94, fontSize: 13, fontWeight: 550, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
+        ghost: { border: '1px solid ' + C.borderStrong, background: C.base, color: C.text, borderRadius: 8, padding: '0 14px', height: 34, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
+        time: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '0 10px', height: 34, fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' },
+        cron: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '0 10px', height: 34, width: 152, fontSize: 13, fontFamily: mono, boxSizing: 'border-box' },
+        pathRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 56px', alignItems: 'center', gap: 8, minHeight: 42, minWidth: 0 },
+        pathField: { display: 'flex', alignItems: 'center', gap: 12, minHeight: 42, padding: '6px 8px 6px 12px', borderRadius: 8, background: C.layer1 },
+        fieldPath: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: '22px', color: C.text, fontFamily: mono, overflowWrap: 'anywhere' },
+        fieldAction: { width: 56, height: 30, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: '1px solid ' + C.border, borderRadius: 6, background: C.base, color: C.dim, fontSize: 12, fontFamily: 'inherit', lineHeight: '20px', cursor: 'pointer', flex: '0 0 auto' },
+        pathInput: { flex: 1, minWidth: 0, border: 'none', background: 'transparent', color: C.text, padding: 0, height: 26, fontSize: 13, fontFamily: mono },
+        list: { display: 'flex', flexDirection: 'column', gap: 16 },
+        empty: { fontSize: 13, color: C.dim, padding: '8px 0', lineHeight: '22px' },
+        settings: { marginTop: 28 },
+        settingsSummary: { cursor: 'pointer', fontSize: 13, fontWeight: 550, color: C.dim, padding: '4px 0 18px', userSelect: 'none' },
+        statLine: { display: 'flex', gap: '4px 20px', flexWrap: 'wrap', fontSize: 12, color: C.dim, lineHeight: '22px' },
+        num: { fontSize: 13, fontWeight: 600, color: C.text, marginLeft: 6, fontVariantNumeric: 'tabular-nums' },
+        issues: { fontSize: 12, color: C.warn, lineHeight: 1.7, overflowWrap: 'anywhere' },
+        note: { position: 'fixed', right: 24, bottom: 24, zIndex: 100, maxWidth: 'min(420px, calc(100% - 48px))', fontSize: 13, lineHeight: '22px', border: '1px solid ' + C.border, padding: '12px 16px', borderRadius: 10, background: C.base, overflowWrap: 'anywhere', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' },
+      }
+      const css = [
+        '.pw-panel *{box-sizing:border-box}',
+        '.pw-panel button,.pw-panel input,.pw-panel select{font-family:inherit}',
+        '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary{transition:background .15s,border-color .15s}',
+        '.pw-panel :is(button,input,select,summary):focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
+        '.pw-panel button:disabled{cursor:default}',
+        '.pw-panel button:disabled:not(.pw-path-remove){opacity:.45}',
+        '.pw-panel .pw-panel-stats>span{white-space:nowrap}',
+        '.pw-panel details[open]>summary{color:' + C.text + '}',
+        '.pw-panel .pw-path-remove{opacity:0;pointer-events:none}',
+        '.pw-panel .pw-path-row:hover .pw-path-remove:not(:disabled),.pw-panel .pw-path-row:focus-within .pw-path-remove:not(:disabled){opacity:1;pointer-events:auto}',
+        '.pw-panel .pw-path-field:focus-within{box-shadow:inset 0 0 0 1px ' + C.borderStrong + '}',
+        '.pw-panel .pw-path-add:focus-within{box-shadow:inset 0 0 0 1px ' + C.border + '}',
+        '.pw-panel .pw-path-add-button:focus-visible{outline:none;box-shadow:inset 0 0 0 1px ' + C.border + '}',
+        '.pw-panel .pw-path-field input:focus-visible{outline:none}',
+        '.pw-panel .pw-path-row button:hover:not(:disabled){background:' + C.base + '}',
+        '.pw-panel .pw-path-list>.pw-path-row{position:relative}',
+        '.pw-panel .pw-path-list>.pw-path-row+.pw-path-row::before{content:"";position:absolute;left:12px;right:76px;top:-8px;border-top:1px dashed ' + C.border + ';opacity:.65;pointer-events:none}',
+        '@media(hover:none){.pw-panel .pw-path-remove:not(:disabled){opacity:1;pointer-events:auto}}',
+        '@container (max-width:600px){.pw-panel .pw-panel-shell{padding:24px 16px 40px!important}.pw-panel .pw-panel-section:not(.pw-record){padding:18px!important}.pw-panel .pw-record{padding:14px 18px!important}}',
+      ].join('\n')
+      function Section({ title, desc, meta, tools, body, badge }) {
+        return h('section', { style: S.section, className: 'pw-panel-section' },
+          h('div', { style: S.head },
+            h('div', { style: S.headText },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 } },
+                h('h2', { style: { ...S.sectionTitle, flexShrink: 0 } }, title, badge ? h('span', { style: { marginLeft: 8, fontSize: 12, fontWeight: 400, color: C.dim } }, badge) : null),
+                meta ? h('span', { style: { fontSize: 12, color: C.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, meta) : null),
+              desc ? h('div', { style: S.desc }, desc) : null),
+            tools ? h('div', { style: S.tools }, tools) : null),
+          body ? h('div', { style: S.body }, body) : null)
+      }
+      function Record({ title, time, status, tone, empty = '暂无记录', stats = [], body }) {
+        const items = stats.filter(Boolean)
+        const details = React.Children.toArray(body)
+        return h('section', { style: { ...S.section, padding: '16px 24px' }, className: 'pw-panel-section pw-record', 'aria-label': title },
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px 16px' } },
+            h('h2', { style: S.sectionTitle }, title),
+            h('div', { className: 'pw-record-meta', style: { display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 12, color: C.dim, lineHeight: '22px' } },
+              time ? h('span', null, time) : null,
+              time && status ? h('span', { 'aria-hidden': true }, '·') : null,
+              h('span', { style: { color: C[tone] || C.dim } }, status || (!time ? empty : null)))),
+          items.length ? h('div', { style: { ...S.statLine, marginTop: 8 }, className: 'pw-panel-stats' }, items.map(item =>
+            h('span', { key: item.label }, item.label, h('b', { style: { ...S.num, color: C[item.tone] || C.text } }, item.value)))) : null,
+          details.length ? h('div', { className: 'pw-record-body', style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 } }, details) : null)
+      }
+      function Switch({ checked, onChange, disabled, label = '定时任务' }) {
+        return h('button', { type: 'button', role: 'switch', 'aria-label': label, 'aria-checked': Boolean(checked), onClick: onChange, disabled,
+          style: { display: 'inline-flex', alignItems: 'center', justifyContent: checked ? 'flex-end' : 'flex-start', width: 38, height: 22, padding: 2, border: 0, borderRadius: 999, background: checked ? C.brand : C.borderStrong, cursor: 'pointer', flex: '0 0 auto' } },
+        h('span', { style: { width: 18, height: 18, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,.18)' } }))
+      }
+      function PathList({ rows = [], empty = '暂无配置', onRemove, busy }) {
+        if (!rows.length) return h('div', { style: S.empty }, empty)
+        return h('div', { style: S.list, className: 'pw-path-list' }, rows.map(row => h('div', { key: row.key || row.path, style: S.pathRow, className: 'pw-path-row' },
+          h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
+            h('span', { style: S.fieldPath }, row.path),
+            row.readable === false ? h('span', { style: { fontSize: 12, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null),
+          row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + row.path, disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
+      }
+      function AddRow({ value, onChange, onAdd, placeholder, busy }) {
+        const disabled = busy || !value.trim()
+        return h('div', { style: { ...S.pathRow, marginTop: 8 }, className: 'pw-path-row pw-path-add-row' },
+          h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field pw-path-add' },
+            h('input', { style: S.pathInput, value, placeholder, 'aria-label': placeholder, spellCheck: false, disabled: busy, onChange: event => onChange(event.target.value), onKeyDown: event => { if (event.key === 'Enter' && !disabled) onAdd() } })),
+          h('button', { type: 'button', className: 'pw-path-add-button', style: { ...S.fieldAction, color: C.brand }, disabled, onClick: onAdd }, '添加'))
+      }
+      function Notice({ note }) {
+        if (!note) return null
+        const color = C[note.tone] || C.dim
+        return h('div', { role: 'status', 'aria-live': 'polite', style: { ...S.note, color } }, note.text)
+      }
+      return { C, styles: S, css, Section, Record, Switch, PathList, AddRow, Notice }
+    }
+    // End shared panel primitives.
 
     return {
       inject: ['slots'],
       apply(ctx) {
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, () => h(Workbench)))
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'session-sync' }, () => h(SessionSyncPanel)))
       },
     }
   },

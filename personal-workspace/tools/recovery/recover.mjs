@@ -8,11 +8,11 @@
  *   node recover.mjs restore --profile <profileDir> --data <dataRoot> --from <backupId>
  *   node recover.mjs prune   --data <dataRoot> --keep 5
  *
- * 它只动 profile 的三个配置文件（package.json / cordis.patch.yml / pnpm-lock.yaml），
+ * 它只动 profile 的四个配置文件（package.json / cordis.patch.yml / cordis.yml / pnpm-lock.yaml），
  * 不碰插件代码、不碰用户数据；恢复后需要重启 dsh 才生效。
  */
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const FILES = ['package.json', 'cordis.patch.yml', 'cordis.yml', 'pnpm-lock.yaml']
 

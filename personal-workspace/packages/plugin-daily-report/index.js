@@ -23,10 +23,12 @@ import { collectClaudeRange } from './claude-source.js'
 import { collectCodexRange } from './codex-source.js'
 import { matchProject } from './project-scope.js'
 import { DEFAULT_CRONS, parseCron, nextCronAt, normalizeSchedules, runDueTasks } from './report-schedule.js'
+import { collectArchiveRange, collectWorkBuddyRange, mergeSessionEntries } from './sync-source.js'
+import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.2.0'
+const VERSION = '0.2.1'
 const TZ = 'Asia/Shanghai'
 const DAY = 86_400_000
 const MAX_TURNS_PER_SESSION = 400
@@ -36,7 +38,7 @@ const MAX_SOURCES = 12
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 
 const PERIODS = ['daily', 'weekly', 'monthly']
-const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude Code', unknown: '未识别' }
+const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude Code', workbuddy: 'WorkBuddy', sync: '同步会话仓库', unknown: '未识别' }
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
 const clockFormat = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false })
@@ -165,6 +167,7 @@ function clip(text, max) {
 }
 
 function textOf(content) {
+  if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return content
     .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
@@ -174,6 +177,7 @@ function textOf(content) {
 }
 
 function parseJson(value) {
+  if (value && typeof value === 'object') return value
   if (typeof value !== 'string' || !value) return {}
   try {
     const parsed = JSON.parse(value)
@@ -214,8 +218,12 @@ const NOISE_CUT = [
 
 function cleanRequest(text) {
   let value = String(text || '')
+  for (const tag of ['environment_context', 'user_instructions', 'external_codex_apps_open_page', 'codex_internal_context', 'system_reminder']) {
+    value = value.replace(new RegExp('<' + tag + '[^>]*>[\\s\\S]*?</' + tag + '>', 'gi'), '')
+  }
   value = value.replace(/<ide_opened_file>[\s\S]*?<\/ide_opened_file>/gi, '')
   value = value.replace(/<command-name>[\s\S]*?<\/command-name>/gi, '')
+  value = value.replace(/<local-command-stdout>[\s\S]*?<\/local-command-stdout>/gi, '').replace(/<command-message>[\s\S]*?<\/command-message>/gi, '')
   const trimmed = value.trim()
   if (!trimmed) return ''
   for (const pattern of NOISE_HEAD) if (pattern.test(trimmed)) return ''
@@ -256,14 +264,18 @@ async function saveJson(file, value) {
 function defaultSources() {
   const codex = join(homedir(), '.codex', 'sessions')
   const claude = join(homedir(), '.claude', 'projects')
+  const workbuddy = join(homedir(), '.workbuddy', 'projects')
   return [
     { id: 'dsh', kind: 'dsh', label: 'dsh 会话', path: '', enabled: true, builtin: true },
     { id: 'codex', kind: 'codex', label: 'Codex', path: codex, enabled: existsSync(codex) },
     { id: 'claude', kind: 'claude', label: 'Claude Code', path: claude, enabled: existsSync(claude) },
+    { id: 'workbuddy', kind: 'workbuddy', label: 'WorkBuddy', path: workbuddy, enabled: existsSync(workbuddy) },
   ]
 }
 
 async function detectKind(path) {
+  if (existsSync(join(path, '.session-archive.json')) || existsSync(join(path, '.git'))) return 'sync'
+  if (/[\\/]\.workbuddy(?:-ai)?[\\/]/i.test(path)) return 'workbuddy'
   let entries = []
   try {
     entries = await readdir(path, { withFileTypes: true })
@@ -307,7 +319,7 @@ function normalizeSources(list) {
     seen.add(path.toLowerCase())
     sources.push({
       id: 'src-' + createHash('sha1').update(path.toLowerCase()).digest('hex').slice(0, 8),
-      kind: ['codex', 'claude'].includes(kind) ? kind : 'unknown',
+      kind: ['codex', 'claude', 'workbuddy', 'sync'].includes(kind) ? kind : 'unknown',
       label: String(raw.label || '').trim() || '',
       path,
       enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
@@ -461,7 +473,7 @@ async function migrateLegacy(rt, root) {
 }
 
 /** 旧的 <输出>/daily|weekly|monthly 挪到 <输出>/work/ 下。 */
-async function migrateScopes(rt, root) {
+async function migrateScopes(root) {
   let moved = 0
   for (const period of PERIODS) {
     const from = join(root, period)
@@ -505,10 +517,13 @@ function buildDshTurns(events, window) {
   for (const event of events) {
     if (!event || typeof event.time !== 'number') continue
     if (event.type === 'turn/start') {
+      if (event.data?.synthetic && current?.internal) continue
       current = newTurn(event.time, turns.length + 1)
+      current.internal = Boolean(event.data?.internal)
       turns.push(current)
       continue
     }
+    if (current?.internal) continue
     if (event.time < window.start || event.time >= window.end) continue
 
     const turn = ensure(event.time)
@@ -555,6 +570,7 @@ function buildDshTurns(events, window) {
   }
 
   return mergeContinuations(turns)
+    .filter((turn) => !turn.internal)
     .filter((turn) => turn.requests.length > 0 || turn.actions.length > 0 || turn.results.length > 0)
     .slice(0, MAX_TURNS_PER_SESSION)
 }
@@ -638,7 +654,7 @@ function titleOf(events) {
 /** 扫描所有启用的来源，仅保留当前类型项目目录内的会话。 */
 async function collectSessions(ctx, cfg, range, scope) {
   const sessions = []
-  const report = { counts: { dsh: 0, codex: 0, claude: 0 }, files: {}, unreadable: [], errors: [], excluded: 0, projects: {} }
+  const report = { counts: { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }, files: {}, unreadable: [], errors: [], excluded: 0, projects: {}, devices: [] }
   const keep = (entry) => {
     const match = matchProject(entry.cwd, cfg.projects, scope)
     if (!match.matched) {
@@ -654,6 +670,36 @@ async function collectSessions(ctx, cfg, range, scope) {
 
   for (const source of cfg.sources) {
     if (!source.enabled) continue
+    if (source.kind === 'workbuddy') {
+      const out = await collectWorkBuddyRange(source.path, range.start, range.end)
+      for (const session of out.sessions) {
+        const entry = sessionEntry(session, buildDshTurns(session.events, range))
+        if (entry.turns.length && keep(entry)) sessions.push(entry)
+      }
+      report.unreadable.push(...out.errors.map(item => ({ source: 'workbuddy', ...item })))
+      report.files.workbuddy = out.sessions.length
+      continue
+    }
+    if (source.kind === 'sync') {
+      // Versioned on-disk export. Collector refresh uses the same repository lock as the sync panel.
+      try { await refreshArchive(source.path) } catch (error) {
+        report.errors.push({ source: 'sync', message: '拉取失败，读取已有档案：' + error.message })
+      }
+      try {
+        const out = await collectArchiveRange(source.path, range.start, range.end)
+        report.devices.push(...out.devices)
+        for (const device of out.devices) {
+          if (device.errors?.length || Date.now() - device.scannedThrough > 2 * 3_600_000) report.errors.push({ source: 'sync', message: device.deviceId + ' 采集记录较旧或存在失败，可能有未上传消息' })
+        }
+        report.unreadable.push(...out.errors.map(item => ({ source: 'sync', ...item })))
+        report.files.sync = (report.files.sync || 0) + out.sessions.length
+        for (const session of out.sessions) {
+          const entry = sessionEntry(session, buildDshTurns(session.events, range))
+          if (entry.turns.length && keep(entry)) sessions.push(entry)
+        }
+      } catch (error) { report.errors.push({ source: 'sync', message: error.message }) }
+      continue
+    }
     if (source.kind === 'dsh') {
       let records = []
       try {
@@ -713,7 +759,14 @@ async function collectSessions(ctx, cfg, range, scope) {
     }
   }
 
-  return { sessions, report }
+  const merged = mergeSessionEntries(sessions, sessionEntry)
+  report.counts = { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }
+  report.projects = {}
+  for (const entry of merged) {
+    report.counts[entry.source] = (report.counts[entry.source] || 0) + 1
+    if (entry.project) report.projects[entry.project] = (report.projects[entry.project] || 0) + 1
+  }
+  return { sessions: merged, report }
 }
 
 /* -------------------------------- 排稿 -------------------------------- */
@@ -729,19 +782,10 @@ function summarizeActions(turn) {
     .join('、')
 }
 
-function sourceCounts(sessions) {
-  const counts = { dsh: 0, codex: 0, claude: 0 }
-  for (const session of sessions) {
-    if (counts[session.source] === undefined) counts[session.source] = 0
-    counts[session.source] += 1
-  }
-  return counts
-}
-
 function coverageLine(meta) {
   const counts = meta.counts || {}
   const parts = []
-  for (const key of ['dsh', 'codex', 'claude']) {
+  for (const key of ['dsh', 'codex', 'claude', 'workbuddy']) {
     if (counts[key]) parts.push((SOURCE_LABEL[key] || key) + ' ' + counts[key] + ' 个')
   }
   return parts.length > 0 ? parts.join('、') : '无'
@@ -755,6 +799,7 @@ function renderDaily(period, key, sessions, meta) {
   lines.push(`> 机器汇总，未经模型改写。生成于 ${new Date(meta.generatedAt).toLocaleString('zh-CN', { hour12: false })}。`, '')
   lines.push('## 覆盖范围', '')
   lines.push(`- 来源：${coverageLine(meta)}`)
+  for (const issue of meta.sourceErrors || []) lines.push('- **数据可能不完整：** ' + clip(issue.message, 220))
   lines.push(`- 轮次：${totals.turns} 轮，完成 ${totals.completed}，中断 ${totals.aborted}，未见收尾 ${totals.running}`)
   lines.push(`- 工具调用 ${totals.toolCalls} 次，报错 ${totals.errors} 次；轮次级失败 ${totals.errored} 轮`)
   if (meta.unreadable && meta.unreadable.length > 0) {
@@ -845,7 +890,7 @@ async function listDrafts(dir) {
   return drafts
 }
 
-async function pickDraftName(dir, text, meta) {
+async function pickDraftName(dir) {
   const existing = (await readdir(dir).catch(() => []))
   if (!existing.includes('draft.md')) return 'draft.md'
   const previous = await loadJson(join(dir, 'meta.json'), {})
@@ -857,12 +902,12 @@ async function pickDraftName(dir, text, meta) {
   return `draft-${index}.md`
 }
 
-async function writeReport(rt, cfg, scope, period, key, text, meta) {
+async function writeReport(cfg, scope, period, key, text, meta) {
   let primaryName = null
   for (const root of cfg.outputs) {
     const dir = reportDir(root, scope, period, key)
     await mkdir(dir, { recursive: true })
-    const name = await pickDraftName(dir, text, meta)
+    const name = await pickDraftName(dir)
     await writeFile(join(dir, name), text, 'utf8')
     // 定稿标记要留着：重新生成只动草稿，不动 final.md。
     const previous = await loadJson(join(dir, 'meta.json'), {})
@@ -905,7 +950,7 @@ async function readStatus(rt, cfg, scope, period, key, file) {
       row.note = '宿主日志，不用填路径'
     } else if (source.kind === 'unknown') {
       row.readable = false
-      row.note = '不是 Codex / Claude Code 的会话目录'
+      row.note = '不是 Codex / Claude Code 会话目录或同步仓库'
     } else {
       const info = await countFiles(source.path)
       row.readable = info.readable
@@ -1304,7 +1349,7 @@ function buildSpanInput(period, range, dailies, missing, cap) {
 
 function aggregateDailies(dailies) {
   const stats = { sessions: 0, turns: 0, completed: 0, aborted: 0, errored: 0, running: 0, toolCalls: 0, errors: 0 }
-  const counts = { dsh: 0, codex: 0, claude: 0 }
+  const counts = { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }
   for (const item of dailies) {
     const own = item.meta && item.meta.stats
     if (own) for (const name of Object.keys(stats)) stats[name] += Number(own[name] || 0)
@@ -1319,7 +1364,9 @@ function headerOf(scope, period, key, range, meta, detail) {
   const title = period === 'daily'
     ? shortLabelOf('daily', key, range).text + ' ' + weekdayOf(range.start) + ' ' + kind + '日报'
     : shortLabelOf(period, key, range).text + ' ' + kind + (period === 'weekly' ? '周报' : '月报')
-  return [`# ${title}`, '', `> ${detail}`, '', ''].join('\n')
+  const issues = meta.sourceErrors || []
+  const warning = issues.length ? '> 数据可能不完整：' + issues.map(item => clip(item.message, 180)).join('；') : ''
+  return [`# ${title}`, '', `> ${detail}`, ...(warning ? [warning] : []), '', ''].join('\n')
 }
 
 function emptyDailySections(scope) {
@@ -1329,9 +1376,9 @@ function emptyDailySections(scope) {
   return ['## 今天做了什么', '', '无。项目内没有会话记录。', '', '## 进行中', '', '无。', '', '## 问题与阻塞', '', '无。', ''].join('\n')
 }
 
-async function composeDaily(rt, cfg, scope, period, key, range, sessions, meta) {
+async function composeDaily(rt, scope, key, range, sessions, meta) {
   const counts = meta.counts || {}
-  const parts = ['dsh', 'codex', 'claude'].filter((name) => counts[name]).map((name) => SOURCE_LABEL[name] + ' ' + counts[name] + ' 个会话')
+  const parts = ['dsh', 'codex', 'claude', 'workbuddy'].filter((name) => counts[name]).map((name) => SOURCE_LABEL[name] + ' ' + counts[name] + ' 个会话')
   const stats = meta.stats || {}
   const projectText = Array.isArray(meta.projectScope) && meta.projectScope.length > 0
     ? '（项目：' + meta.projectScope.join('、') + '）'
@@ -1433,6 +1480,7 @@ async function generate(rt, cfg, scope, period, key, trigger) {
     files: collected.report.files,
     unreadable: collected.report.unreadable,
     sourceErrors: collected.report.errors,
+    syncDevices: collected.report.devices || [],
     projectScope: (cfg.projects || []).filter((item) => item.scope === scope).map((item) => item.name),
     projects: collected.report.projects,
     excludedSessions: collected.report.excluded,
@@ -1441,7 +1489,7 @@ async function generate(rt, cfg, scope, period, key, trigger) {
 
   let text
   if (period === 'daily') {
-    text = await composeDaily(rt, cfg, scope, period, key, range, sessions, meta)
+    text = await composeDaily(rt, scope, key, range, sessions, meta)
   } else {
     const composed = await composeSpan(rt, cfg, scope, period, key, range, meta)
     if (composed.error) {
@@ -1451,7 +1499,7 @@ async function generate(rt, cfg, scope, period, key, trigger) {
   }
   meta.durationMs = Date.now() - startedAt
 
-  const name = await writeReport(rt, cfg, scope, period, key, text, meta)
+  const name = await writeReport(cfg, scope, period, key, text, meta)
 
   await mkdir(join(rt.dataRoot, 'logs', 'report'), { recursive: true })
   await writeFile(
@@ -1586,7 +1634,7 @@ export function apply(ctx, rawConfig) {
       }
       const scopeCfg = await loadConfig(rt)
       if (!scopeCfg.scopesMigrated) {
-        const movedScopes = await migrateScopes(rt, scopeCfg.outputs[0] || rt.root)
+        const movedScopes = await migrateScopes(scopeCfg.outputs[0] || rt.root)
         await saveJson(configFile(), { ...(await loadJson(configFile(), {})), scopesMigrated: true, scopesMigratedAt: new Date().toISOString(), scopesMigratedCount: movedScopes })
       }
       if (!alive) return

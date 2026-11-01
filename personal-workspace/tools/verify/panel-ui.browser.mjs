@@ -1,0 +1,479 @@
+/** Real React + browser checks, with synthetic API data only.
+ * NODE_PATH must include Playwright. --deps points to a directory containing react/react-dom.
+ * node panel-ui.browser.mjs --deps <dependency project> [--output <screenshots>]
+ */
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { createServer } from 'node:http'
+import { readFile, mkdir } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const args = process.argv.slice(2)
+const arg = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const require = createRequire(import.meta.url)
+const dependencies = createRequire(resolve(arg('--deps', root), 'package.json'))
+const { chromium } = require('playwright')
+const assets = {
+  '/react.js': join(dirname(dependencies.resolve('react/package.json')), 'umd/react.development.js'),
+  '/react-dom.js': join(dirname(dependencies.resolve('react-dom/package.json')), 'umd/react-dom.development.js'),
+  '/archive.js': join(root, 'packages/plugin-archive/client.js'),
+  '/report.js': join(root, 'packages/plugin-daily-report/client.js'),
+}
+const archiveCode = await readFile(assets['/archive.js'], 'utf8')
+const reportCode = await readFile(assets['/report.js'], 'utf8')
+const primitives = code => code.slice(code.indexOf('    // Shared panel primitives.'), code.indexOf('    // End shared panel primitives.'))
+assert.equal(primitives(archiveCode), primitives(reportCode), 'independent bundles must use the same panel primitives')
+const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{font-family:system-ui,"Microsoft YaHei",sans-serif}</style>
+<div id="root"></div><script src="/react.js"></script><script src="/react-dom.js"></script><script>
+window.panels={};window.__ModuleLoader__={load(spec){spec.factory(()=>React).apply({slots:{inject(name,fn){fn()},register(slot,render){panels[slot.key]=render}}})}};
+const root=ReactDOM.createRoot(document.getElementById('root'));window.mount=key=>root.render(React.createElement(React.Fragment,{key},panels[key]()));
+</script><script src="/archive.js"></script><script src="/report.js"></script></html>`
+const server = createServer(async (req, res) => {
+  try {
+    res.setHeader('Content-Type', req.url === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8')
+    res.end(req.url === '/' ? html : assets[req.url] ? await readFile(assets[req.url]) : '')
+  } catch { res.writeHead(500); res.end() }
+})
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+const browser = await chromium.launch({ channel: 'chrome', headless: true })
+const output = resolve(arg('--output', '.fixtures/panel-ui-screenshots'))
+await mkdir(output, { recursive: true })
+let checks = 0
+const now = Date.now()
+const config = {
+  role: 'uploader', deviceId: 'pc-b', repository: 'D:\\SessionArchive', projectRoot: 'D:\\WorkingSet', cron: '*/30 * * * *', enabled: false,
+  sources: [{ kind: 'dsh', path: '', enabled: true }, { kind: 'codex', path: 'C:\\AgentData\\codex', enabled: true }, { kind: 'workbuddy', path: 'C:\\AgentData\\buddy', enabled: true }],
+}
+let sync = { ok: true, config, devices: [{ deviceId: 'pc-b', scannedThrough: now, errors: [] }], pendingMessages: 2,
+  last: { ok: true, role: 'uploader', endedAt: now, sessions: 3, messages: 12 }, repository: { branch: 'main' }, repositoryError: null }
+let posts = []
+const runConfigs = []
+const page = await browser.newPage({ viewport: { width: 1100, height: 980 } })
+const errors = []
+const httpErrors = []
+const holds = []
+const holdAPI = (path, matches = () => true, response) => {
+  let started, release
+  const entered = new Promise(resolve => { started = resolve })
+  const resumed = new Promise(resolve => { release = resolve })
+  holds.push({ path, matches, started, resumed, response })
+  return { entered, release }
+}
+const reply = async (route, response) => {
+  const request = route.request()
+  const index = holds.findIndex(hold => new URL(request.url()).pathname === hold.path && hold.matches(request))
+  if (index !== -1) {
+    const [hold] = holds.splice(index, 1)
+    hold.started()
+    await hold.resumed
+    response = hold.response || response
+  }
+  return route.fulfill(response)
+}
+let archiveSchedule = { enabled: false, cron: '30 18 * * *' }
+const reportSchedules = {}
+page.on('pageerror', error => errors.push(error.message))
+page.on('console', message => {
+  if (message.type() === 'error' && !/^Failed to load resource:.*400 \(Bad Request\)$/.test(message.text())) errors.push(message.text())
+})
+page.on('response', response => { if (response.status() >= 400) httpErrors.push({ path: new URL(response.url()).pathname, status: response.status() }) })
+await page.route('**/session-sync/**', async route => {
+  const request = route.request(), path = new URL(request.url()).pathname
+  if (request.method() === 'POST') posts.push({ path, body: request.postDataJSON() })
+  if (path.endsWith('/config')) {
+    const patch = request.postDataJSON()
+    if (patch.cron === 'invalid') return reply(route, { status: 400, json: { ok: false, error: 'cron 表达式不合法' } })
+    if (patch.repository === 'bad-path') return reply(route, { status: 400, json: { ok: false, error: '会话仓库必须是绝对地址' } })
+    if (patch.sources) patch.sources = patch.sources.map(source => source.kind ? source : { ...source, kind: 'claude' })
+    sync.config = { ...sync.config, ...patch }
+    return reply(route, { json: { ok: true, config: sync.config } })
+  }
+  if (path.endsWith('/run')) { runConfigs.push(structuredClone(sync.config)); return reply(route, { json: { ok: true, message: '同步完成' } }) }
+  return reply(route, { json: { ...sync, nextAt: sync.config.enabled ? now + 600_000 : null } })
+})
+await page.route('**/archive/**', route => {
+  if (new URL(route.request().url()).pathname === '/archive/schedule') archiveSchedule = { ...archiveSchedule, ...route.request().postDataJSON() }
+  return reply(route, { json: {
+  ok: true, roots: [{ path: 'D:\\Documents', primary: true, readable: true }], sources: [{ path: 'D:\\Downloads', readable: false }],
+  projectsConfigured: [], projects: [], pending: [], pendingCount: 0, fileCount: 24, bytes: 4096,
+  schedule: { ...archiveSchedule, nextRunAt: archiveSchedule.enabled ? now + 600_000 : null }, lastRun: { finishedAt: now, status: 'succeeded', stats: { scanned: 6, added: 3, duplicates: 3 } },
+} }) })
+await page.route('**/report/**', async route => {
+  const url = new URL(route.request().url()), scope = url.searchParams.get('scope') || 'work', period = url.searchParams.get('period') || 'daily'
+  if (url.pathname === '/report/config') {
+    const patch = route.request().postDataJSON().schedule
+    if (patch) reportSchedules[patch.scope + ':' + patch.period] = { ...patch, nextRunAt: patch.enabled ? now + 600_000 : null }
+    return reply(route, { json: { ok: true } })
+  }
+  const task = reportSchedules[scope + ':' + period] || { enabled: false, cron: '30 19 * * *' }
+  const currentKey = { daily: '2026-11-01', weekly: '2026-10-26', monthly: '2026-11' }[period]
+  const key = url.searchParams.get('key') || currentKey
+  const isCurrent = key === currentKey
+  await reply(route, { json: { ok: true, scope, period, key, isCurrent, hasReport: true,
+    prevKey: { daily: '2026-10-31', weekly: '2026-10-19', monthly: '2026-10' }[period], nextKey: isCurrent ? null : currentKey,
+    shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: [{ at: now }], text: '# 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
+    filePath: 'D:\\Reports\\' + scope + '\\' + period + '\\' + key + '\\draft.md',
+    config: { schedule: task, schedules: { work: { daily: reportSchedules['work:daily'] || task }, study: { daily: reportSchedules['study:daily'] || task } },
+      projects: [{ id: 'p1', path: 'D:\\WorkingSet\\项目甲', scope: 'work', name: '项目甲' }, { id: 'p2', path: 'D:\\WorkingSet\\项目乙', scope: 'study', name: '项目乙' }],
+      sources: [{ id: 'dsh', kind: 'dsh', builtin: true, readable: true }, { id: 'sync', kind: 'sync', path: 'D:\\SessionArchive', readable: true }], outputs: [{ path: 'D:\\Reports', primary: true, readable: true }] },
+    meta: { stats: { sessions: 3, errors: 0 }, counts: { dsh: 1, codex: 2 }, durationMs: 1200 },
+  } })
+})
+const check = async (name, operation) => { await operation(); checks += 1; console.log('PASS ' + name) }
+const mount = async key => { await page.evaluate(key => window.mount(key), key); await page.getByRole('heading', { level: 1 }).waitFor() }
+const configAction = async action => {
+  const response = page.waitForResponse(response => response.url().endsWith('/session-sync/config') && response.request().method() === 'POST')
+  await action()
+  const result = await (await response).json()
+  await page.waitForFunction(() => !document.querySelector('#sync-role')?.disabled)
+  return result
+}
+try {
+  await page.goto(`http://127.0.0.1:${server.address().port}`)
+  await check('all three panels mount with one consistent page title and section layout', async () => {
+    for (const key of ['archive', 'daily-report', 'session-sync']) {
+      await mount(key)
+      await page.getByRole('heading', { name: '定时任务', exact: true }).waitFor()
+      assert.equal(await page.locator('h1').count(), 1)
+      assert.equal(await page.locator('header button').first().evaluate(node => getComputedStyle(node).height), '38px')
+      assert.equal(await page.locator('h1').evaluate(node => getComputedStyle(node).fontSize), '26px')
+      assert.equal(await page.locator('section').first().evaluate(node => getComputedStyle(node).borderRadius), '14px')
+      assert.equal(await page.locator('.pw-panel [title]').count(), 0)
+      await page.screenshot({ path: join(output, key + '.png'), fullPage: true })
+    }
+  })
+  await check('sources use only add/remove controls and keep the schedule switch', async () => {
+    await page.getByRole('heading', { name: '同步设置', exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '保存设置', exact: true }).count(), 0)
+    assert.equal(await page.locator('details').count(), 0)
+    assert.equal(await page.getByLabel('项目根目录', { exact: true }).count(), 0)
+    assert.equal(await page.getByLabel('设备标识', { exact: true }).count(), 0)
+    await page.locator('.pw-sync-form').getByText(config.repository, { exact: true }).waitFor()
+    await page.getByText(config.sources[1].path, { exact: true }).waitFor()
+    await page.getByPlaceholder('填写会话目录').focus()
+    assert.equal(await page.getByPlaceholder('填写会话目录').evaluate(node => getComputedStyle(node).outlineStyle), 'none')
+    const repositorySurface = await page.locator('.pw-sync-form').getByText(config.repository, { exact: true }).evaluate(node => getComputedStyle(node.parentElement).backgroundColor)
+    const sourceSurface = await page.getByText(config.sources[1].path, { exact: true }).evaluate(node => getComputedStyle(node.parentElement).backgroundColor)
+    assert.equal(repositorySurface, sourceSurface)
+    await page.getByPlaceholder('填写会话目录').blur()
+    assert.equal(await page.getByRole('heading', { name: '本机与仓库', exact: true }).count(), 0)
+    assert.ok((await page.locator('.pw-sync-form').boundingBox()).height <= 120, 'desktop form stays compact')
+    await page.locator('.pw-sync-settings').screenshot({ path: join(output, 'session-uploader-settings.png') })
+    assert.equal(await page.locator('.pw-source-row [role="switch"]').count(), 0)
+    assert.equal(await page.getByRole('switch', { name: '定时同步', exact: true }).count(), 1)
+    await configAction(() => page.getByRole('button', { name: '移除 Codex', exact: true }).click({ force: true }))
+    assert.equal(await page.getByText(config.sources[1].path, { exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '立即上传' }).isDisabled(), false)
+    assert.equal(await page.getByRole('button', { name: '取消修改', exact: true }).count(), 0)
+    assert.equal(sync.config.deviceId, 'pc-b', 'saving settings preserves the automatic device identity')
+    assert.equal(sync.config.sources.length, 2)
+    assert.equal(sync.config.sources.find(source => source.kind === 'workbuddy').enabled, true)
+  })
+  await check('source paths are saved by explicit add/remove actions', async () => {
+    assert.equal(await page.getByLabel('新增来源 Agent').count(), 0)
+    assert.equal(await page.locator('.pw-source-row > span').filter({ hasText: /^(DSH|Codex|Claude Code|WorkBuddy)$/ }).count(), 0)
+    await page.getByPlaceholder('填写会话目录').fill('E:\\CustomChats')
+    await configAction(() => page.getByRole('button', { name: '添加', exact: true }).click())
+    assert.ok(sync.config.sources.some(source => source.path === 'E:\\CustomChats'))
+    await page.getByText('E:\\CustomChats', { exact: true }).waitFor()
+    await configAction(() => page.getByRole('button', { name: '移除 Claude Code', exact: true }).click({ force: true }))
+    assert.equal(sync.config.sources.length, 2)
+    assert.equal(await page.getByRole('button', { name: '立即上传' }).isDisabled(), false)
+  })
+  await check('changing the timer writes only schedule fields, with visible validation errors', async () => {
+    posts = []
+    await configAction(() => page.getByRole('switch', { name: '定时同步', exact: true }).click())
+    await page.waitForFunction(() => document.querySelector('[aria-label="定时同步"]').getAttribute('aria-checked') === 'true')
+    assert.deepEqual(Object.keys(posts[0].body).sort(), ['cron', 'enabled'])
+    await page.getByLabel('cron 表达式', { exact: true }).fill('invalid')
+    await page.getByLabel('cron 表达式', { exact: true }).press('Enter')
+    await page.getByRole('status').filter({ hasText: 'cron 表达式不合法' }).waitFor()
+    assert.equal(sync.config.cron, '*/30 * * * *')
+  })
+  await check('collector view describes collection and hides uploader-only counters and fields', async () => {
+    assert.deepEqual(await page.locator('#sync-role option').allTextContents(), ['收集端', '上传端'])
+    await configAction(() => page.getByLabel('本机角色', { exact: true }).selectOption('collector'))
+    await page.getByRole('button', { name: '立即拉取', exact: true }).waitFor()
+    await page.waitForFunction(() => !document.querySelector('#sync-role')?.disabled)
+    assert.equal(await page.getByRole('heading', { name: '上传端采集进度', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '保存设置', exact: true }).count(), 0)
+    assert.equal(sync.config.role, 'collector')
+    assert.equal(await page.getByLabel('项目根目录', { exact: true }).count(), 0)
+    assert.equal(await page.getByRole('heading', { name: '会话来源' }).count(), 0)
+    assert.equal(await page.getByText('新增消息', { exact: true }).count(), 0)
+    await page.screenshot({ path: join(output, 'session-collector.png'), fullPage: true })
+  })
+  await check('report preview and work/study selection render without runtime errors', async () => {
+    await mount('daily-report')
+    await page.getByRole('button', { name: '预览', exact: true }).click()
+    await page.getByText('完成项目功能', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '学习', exact: true }).click()
+    await page.getByRole('heading', { name: '学习日报', exact: true }).waitFor()
+    assert.equal(await page.getByText('D:\\WorkingSet\\项目甲', { exact: true }).count(), 0)
+    await page.getByText('D:\\WorkingSet\\项目乙', { exact: true }).waitFor()
+  })
+  await check('all panels fit narrow windows', async () => {
+    await page.setViewportSize({ width: 440, height: 900 })
+    for (const key of ['archive', 'daily-report', 'session-sync']) {
+      await mount(key)
+      await page.getByRole('heading', { name: '定时任务', exact: true }).waitFor()
+      assert.equal(await page.locator('.pw-panel-shell').evaluate(node => getComputedStyle(node).paddingLeft), '16px')
+      assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), key + ' horizontal overflow')
+      if (key === 'session-sync') {
+        await configAction(() => page.getByLabel('本机角色', { exact: true }).selectOption('uploader'))
+        assert.ok((await page.locator('.pw-sync-form').boundingBox()).height <= 160, 'narrow form stays compact')
+        assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'narrow settings overflow')
+        await page.locator('.pw-sync-settings').screenshot({ path: join(output, 'session-settings-narrow.png') })
+        await configAction(() => page.getByLabel('本机角色', { exact: true }).selectOption('collector'))
+      }
+      await page.screenshot({ path: join(output, key + '-narrow.png'), fullPage: true })
+    }
+  })
+  await check('typing and syncing never save unadded paths; explicit path changes preserve errors and input', async () => {
+    await page.evaluate(() => {
+      const interval = window.setInterval
+      window.__panelNativeInterval = interval
+      window.setInterval = (fn, ms) => interval(fn, ms === 20_000 ? 100 : ms)
+    })
+    await mount('archive')
+    await mount('session-sync')
+    const removeRepository = () => page.locator('.pw-sync-form').getByRole('button', { name: '移除 ' + sync.config.repository, exact: true }).click({ force: true })
+    const addRepository = () => page.locator('.pw-sync-form').getByRole('button', { name: '添加', exact: true }).click()
+    await page.locator('.pw-sync-form').getByText(sync.config.repository, { exact: true }).waitFor()
+    await configAction(removeRepository)
+    assert.equal(sync.config.repository, '')
+    assert.equal(sync.config.enabled, false)
+    await page.getByPlaceholder('填写会话仓库目录').waitFor({ state: 'visible' })
+    assert.equal(await page.getByRole('button', { name: '立即拉取', exact: true }).isDisabled(), true)
+    const savedCount = () => posts.filter(item => item.path === '/session-sync/config').length
+    const beforeTyping = savedCount()
+    await page.getByPlaceholder('填写会话仓库目录').fill('E:\\NewArchive')
+    await page.getByPlaceholder('填写会话仓库目录').blur()
+    await page.waitForResponse(response => response.url().endsWith('/session-sync/status'))
+    assert.equal(await page.getByPlaceholder('填写会话仓库目录').inputValue(), 'E:\\NewArchive')
+    assert.equal(savedCount(), beforeTyping)
+    assert.equal(sync.config.repository, '')
+    await configAction(addRepository)
+    assert.equal(sync.config.repository, 'E:\\NewArchive')
+    await configAction(() => page.getByLabel('本机角色', { exact: true }).selectOption('uploader'))
+    await page.getByPlaceholder('填写会话目录').fill('E:\\NotAdded')
+    await page.getByPlaceholder('填写会话目录').blur()
+    const completed = page.waitForResponse(response => response.url().endsWith('/session-sync/run'))
+    await page.getByRole('button', { name: '立即上传', exact: true }).click()
+    await completed
+    assert.equal(runConfigs.at(-1).repository, 'E:\\NewArchive')
+    assert.equal(runConfigs.at(-1).sources.some(source => source.path === 'E:\\NotAdded'), false)
+    await page.getByRole('button', { name: '立即上传', exact: true }).waitFor()
+    await configAction(removeRepository)
+    await page.getByPlaceholder('填写会话仓库目录').fill('bad-path')
+    await configAction(addRepository)
+    await page.getByRole('status').filter({ hasText: '会话仓库必须是绝对地址' }).waitFor()
+    assert.equal(sync.config.repository, '')
+    assert.equal(await page.getByPlaceholder('填写会话仓库目录').inputValue(), 'bad-path')
+    await page.getByPlaceholder('填写会话仓库目录').fill('E:\\FixedArchive')
+    await configAction(addRepository)
+    assert.equal(sync.config.repository, 'E:\\FixedArchive')
+  })
+  await page.evaluate(() => { window.setInterval = window.__panelNativeInterval })
+  const ready = () => page.waitForFunction(() => {
+    const button = document.querySelector('header button')
+    return button && !button.disabled
+  })
+  const paint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await check('running tasks keep hidden remove buttons hidden, even while hovering disabled rows', async () => {
+    await page.setViewportSize({ width: 1100, height: 980 })
+    for (const [key, path] of [['archive', '/archive/run'], ['daily-report', '/report/generate'], ['session-sync', '/session-sync/run']]) {
+      await mount(key)
+      await ready()
+      const summary = page.locator('summary')
+      if (await summary.count()) await summary.click()
+      await page.mouse.move(0, 0)
+      const primary = page.locator('header button')
+      const before = await primary.boundingBox()
+      const hold = holdAPI(path)
+      await primary.click()
+      await hold.entered
+      await page.waitForFunction(() => document.querySelector('header button').disabled)
+      const removal = page.locator('.pw-path-remove')
+      assert.ok(await removal.count() > 0)
+      assert.deepEqual(await removal.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).opacity)), Array(await removal.count()).fill('0'), key + ' disabled opacity')
+      await page.screenshot({ path: join(output, key + '-running.png'), fullPage: true })
+      await removal.first().locator('..').hover()
+      assert.equal(await removal.first().evaluate(node => getComputedStyle(node).opacity), '0', key + ' disabled hover')
+      assert.equal((await primary.boundingBox()).width, before.width, key + ' action width')
+      hold.release()
+      await ready()
+      await removal.first().focus()
+      assert.equal(await removal.first().evaluate(node => getComputedStyle(node).opacity), '1', key + ' keyboard access')
+      await primary.focus()
+      await page.mouse.move(0, 0)
+      assert.equal(await removal.first().evaluate(node => getComputedStyle(node).opacity), '0', key + ' focus leaves row')
+    }
+  })
+  await check('slow report switches retain the current content until the new selection is ready', async () => {
+    await mount('daily-report')
+    await ready()
+    await page.getByRole('button', { name: '预览', exact: true }).click()
+    const before = await page.locator('.pw-record').boundingBox()
+    const hold = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('scope') === 'study')
+    await page.getByRole('button', { name: '学习', exact: true }).click()
+    await hold.entered
+    await paint()
+    assert.equal(await page.getByRole('heading', { name: '工作日报', exact: true }).count(), 1)
+    assert.equal((await page.locator('.pw-record').boundingBox()).height, before.height, 'no temporary empty card')
+    assert.equal(await page.getByText('完成项目功能', { exact: true }).count(), 1, 'preview stays until the next report arrives')
+    hold.release()
+    await page.getByRole('heading', { name: '学习日报', exact: true }).waitFor()
+    await ready()
+    assert.equal(await page.getByRole('button', { name: '预览', exact: true }).count(), 1)
+    const period = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('period') === 'weekly')
+    await page.getByRole('button', { name: '周报', exact: true }).click()
+    await period.entered
+    assert.equal(await page.getByRole('heading', { name: '学习日报', exact: true }).count(), 1)
+    period.release()
+    await page.getByRole('heading', { name: '学习周报', exact: true }).waitFor()
+  })
+  await check('history navigation and return-to-current keep the toolbar and content in place', async () => {
+    for (const width of [1100, 440]) {
+      await page.setViewportSize({ width, height: 980 })
+      await mount('archive')
+      await mount('daily-report')
+      await ready()
+      const toolbar = await page.locator('.pw-report-toolbar').boundingBox()
+      const record = await page.locator('.pw-record').boundingBox()
+      const hold = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('key') === '2026-10-31')
+      await page.getByRole('button', { name: '上一期', exact: true }).click()
+      await hold.entered
+      assert.equal(await page.locator('.pw-report-file').innerText(), 'D:\\Reports\\work\\daily\\2026-11-01\\draft.md\n预览')
+      hold.release()
+      await page.getByText('D:\\Reports\\work\\daily\\2026-10-31\\draft.md', { exact: true }).waitFor()
+      await ready()
+      assert.equal((await page.locator('.pw-report-toolbar').boundingBox()).height, toolbar.height)
+      assert.equal((await page.locator('.pw-record').boundingBox()).y, record.y)
+      await page.getByRole('button', { name: '回到当前', exact: true }).click()
+      await page.getByText('D:\\Reports\\work\\daily\\2026-11-01\\draft.md', { exact: true }).waitFor()
+      assert.equal((await page.locator('.pw-record').boundingBox()).y, record.y)
+    }
+  })
+  await check('late navigation responses and failed switches never overwrite the current selection', async () => {
+    const daily = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('scope') === 'study' && new URL(request.url()).searchParams.get('period') === 'daily')
+    await page.getByRole('button', { name: '学习', exact: true }).click()
+    await daily.entered
+    const weekly = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('period') === 'weekly')
+    await page.getByRole('button', { name: '周报', exact: true }).click()
+    await weekly.entered
+    weekly.release()
+    await page.getByRole('heading', { name: '学习周报', exact: true }).waitFor()
+    const stale = page.waitForResponse(response => response.url().includes('scope=study&period=daily'))
+    daily.release()
+    await stale
+    await paint()
+    assert.equal(await page.getByRole('heading', { name: '学习周报', exact: true }).count(), 1)
+    const failed = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('scope') === 'work', { json: { ok: false, error: 'mock-unavailable' } })
+    await page.getByRole('button', { name: '工作', exact: true }).click()
+    await failed.entered
+    failed.release()
+    await page.getByRole('status').filter({ hasText: '读取失败' }).waitFor()
+    await ready()
+    assert.equal(await page.getByRole('heading', { name: '学习周报', exact: true }).count(), 1)
+    await page.getByRole('button', { name: '工作', exact: true }).click()
+    await page.getByRole('heading', { name: '工作周报', exact: true }).waitFor()
+  })
+  await check('regenerating preserves an open preview and never pulls a later selection back', async () => {
+    await mount('archive')
+    await mount('daily-report')
+    await ready()
+    await page.getByRole('button', { name: '预览', exact: true }).click()
+    const before = await page.locator('.pw-record').boundingBox()
+    const generation = holdAPI('/report/generate')
+    await page.getByRole('button', { name: '立即生成', exact: true }).click()
+    await generation.entered
+    generation.release()
+    await ready()
+    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
+    assert.equal((await page.locator('.pw-record').boundingBox()).height, before.height)
+    const late = holdAPI('/report/generate')
+    await page.getByRole('button', { name: '立即生成', exact: true }).click()
+    await late.entered
+    await page.getByRole('button', { name: '学习', exact: true }).click()
+    await page.getByRole('heading', { name: '学习日报', exact: true }).waitFor()
+    late.release()
+    await ready()
+    assert.equal(await page.getByRole('heading', { name: '学习日报', exact: true }).count(), 1)
+    await page.getByRole('button', { name: '预览', exact: true }).click()
+    const failure = holdAPI('/report/generate', () => true, { json: { ok: false, error: 'mock-generation-failed' } })
+    await page.getByRole('button', { name: '立即生成', exact: true }).click()
+    await failure.entered
+    failure.release()
+    await page.getByRole('status').filter({ hasText: 'mock-generation-failed' }).waitFor()
+    await ready()
+    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
+  })
+  await check('schedule changes and scrollbars do not move the surrounding layout in wide or narrow windows', async () => {
+    for (const width of [1100, 440]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const key of ['archive', 'daily-report', 'session-sync']) {
+        await mount(key)
+        await ready()
+        await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 0 })
+        const section = page.locator('section').filter({ has: page.getByRole('heading', { name: '定时任务', exact: true }) })
+        const before = await section.boundingBox()
+        const record = await page.locator('.pw-record').boundingBox()
+        const toggle = section.getByRole('switch')
+        const enabled = await toggle.getAttribute('aria-checked')
+        await toggle.click()
+        await page.waitForFunction(enabled => document.querySelector('[role="switch"]').getAttribute('aria-checked') !== enabled, enabled)
+        await ready()
+        assert.equal((await section.boundingBox()).height, before.height, key + ' schedule height at ' + width)
+        assert.equal((await page.locator('.pw-record').boundingBox()).y, record.y, key + ' record position at ' + width)
+        const x = (await page.locator('h1').boundingBox()).x
+        const summary = page.locator('summary')
+        if (await summary.count()) {
+          await summary.click()
+          assert.equal((await page.locator('h1').boundingBox()).x, x, key + ' scrollbar appearance')
+          await summary.click()
+          assert.equal((await page.locator('h1').boundingBox()).x, x, key + ' scrollbar disappearance')
+        }
+        assert.equal(await page.locator('.pw-panel').evaluate(node => node.scrollTop), 0, key + ' scroll position')
+        assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), key + ' horizontal overflow')
+      }
+    }
+  })
+  await check('late polling responses cannot restore outdated archive or session counts', async () => {
+    await page.evaluate(() => {
+      const nativeInterval = window.setInterval
+      window.__panelPolls = {}
+      window.__panelNativeInterval = nativeInterval
+      window.setInterval = (callback, ms) => {
+        window.__panelPolls[ms] = callback
+        return nativeInterval(callback, ms)
+      }
+    })
+    for (const [key, path] of [['archive', '/archive/status'], ['session-sync', '/session-sync/status']]) {
+      const initial = page.waitForResponse(response => new URL(response.url()).pathname === path)
+      await mount(key)
+      const old = structuredClone(await (await initial).json())
+      await ready()
+      if (key === 'archive') old.lastRun.stats.scanned = 999
+      else old.pendingMessages = 999
+      const delayed = holdAPI(path, () => true, { json: old })
+      await page.evaluate(() => { window.__panelPolls[20_000]() })
+      await delayed.entered
+      await page.evaluate(() => window.__panelPolls[20_000]())
+      const stale = page.waitForResponse(response => new URL(response.url()).pathname === path)
+      delayed.release()
+      await stale
+      await paint()
+      assert.equal((await page.locator('.pw-record').innerText()).includes('999'), false, key + ' stale status')
+    }
+    await page.evaluate(() => { window.setInterval = window.__panelNativeInterval })
+  })
+  assert.deepEqual(errors, [], 'browser errors')
+  assert.deepEqual(httpErrors, [{ path: '/session-sync/config', status: 400 }, { path: '/session-sync/config', status: 400 }], 'only intentional invalid cron/path requests may fail')
+  console.log(`${checks} browser checks passed; screenshots: ${output}`)
+} finally {
+  await browser.close()
+  await new Promise(resolve => server.close(resolve))
+}

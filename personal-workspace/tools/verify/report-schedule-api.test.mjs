@@ -3,15 +3,14 @@ import test from 'node:test'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
-import { fileURLToPath } from 'node:url'
 
 test('real config and status routes isolate task settings and reject invalid cron atomically', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-report-cron-test-'))
   try {
     const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
-    for (const file of ['index.js','project-scope.js','report-schedule.js','codex-source.js','claude-source.js']) await copyFile(join(source,file),join(dir,file))
+    for (const file of ['index.js','project-scope.js','report-schedule.js','codex-source.js','claude-source.js','sync-source.js','sync-git.js']) await copyFile(join(source,file),join(dir,file))
     await writeFile(join(dir,'package.json'), '{"type":"module"}')
     await mkdir(join(dir,'.report'))
     await writeFile(join(dir,'.report','config.json'),JSON.stringify({sources:[],outputs:[join(dir,'reports')],projects:[],migrated:true,scopesMigrated:true,schedule:{enabled:true,cron:'15 20 * * *'}}))

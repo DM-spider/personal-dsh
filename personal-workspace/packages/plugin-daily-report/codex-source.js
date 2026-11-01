@@ -15,9 +15,9 @@ import { readFile, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const MAX_TURNS = 40
+const MAX_TURNS = 400
 
-export function clip(text, max) {
+function clip(text, max) {
   const value = String(text || '').replace(/\s+/g, ' ').trim()
   return value.length > max ? value.slice(0, max) + '…' : value
 }
@@ -215,21 +215,24 @@ async function parseRollout(path, window) {
 export async function collectCodexRange(options) {
   const root = options.root || join(homedir(), '.codex', 'sessions')
   const window = { start: options.start, end: options.end }
-  const days = []
-  const oneDay = 86_400_000
-  for (let at = window.start; at < window.end; at += oneDay) days.push(at)
-
   const sessions = []
   const unreadable = []
   let found = 0
 
-  for (const at of days) {
-    const stamp = new Date(at)
-    const dir = join(root, String(stamp.getFullYear()), String(stamp.getMonth() + 1).padStart(2, '0'), String(stamp.getDate()).padStart(2, '0'))
+  // Directory dates describe creation, not last activity. An old rollout can contain today's messages.
+  const queue = [root]
+  while (queue.length) {
+    const dir = queue.pop()
     let files = []
     try {
-      files = (await readdir(dir)).filter((name) => name.endsWith('.jsonl'))
-    } catch (_error) {
+      const entries = await readdir(dir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue
+        if (entry.isDirectory()) queue.push(join(dir, entry.name))
+        else if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push(entry.name)
+      }
+    } catch (error) {
+      unreadable.push({ path: dir, message: error.message })
       continue
     }
     found += files.length

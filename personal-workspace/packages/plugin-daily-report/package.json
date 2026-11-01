@@ -1,6 +1,6 @@
 {
   "name": "@local/plugin-daily-report",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Daily, weekly and monthly work reports from local agent sessions, with configurable sources and outputs",
@@ -17,6 +17,8 @@
     "claude-source.js",
     "project-scope.js",
     "report-schedule.js",
+    "sync-source.js",
+    "sync-git.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg"

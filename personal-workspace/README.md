@@ -10,8 +10,7 @@ personal-workspace/
 │  ├─ plugin-feishu-lab/      # 飞书身份工作台（已交付：一键切换）
 │  ├─ plugin-archive/         # 文档归档（已交付：核心链路）
 │  ├─ plugin-daily-report/    # 报告：日报 / 周报 / 月报
-│  ├─ plugin-evolution/       # 自进化（待建）
-│  └─ contracts/              # 共享类型与常量（只有 .d.ts，无运行时代码）
+│  └─ plugin-evolution/       # 自进化实验
 ├─ docs/
 │  ├─ decisions/              # 决策记录，一事一文
 │  └─ stage0-*.md             # 阶段 0 实验说明与结论
@@ -19,6 +18,12 @@ personal-workspace/
 ```
 
 ## 已交付
+
+### 会话（独立插件 session-sync）
+
+顶栏「会话」是独立入口。收集端只拉取，上传端按项目/设备/Agent 导出最近 30 天消息并自动提交、推送到独立私有 Git 仓库。支持 cron 定时、手动运行、断网暂存和来源异常提示。角色、路径和来源集中在「同步设置」，来源沿用路径列表，通过点击添加、移除保存配置。
+
+`@local/plugin-archive` 的 bundle patch 现在插入两条独立插件行：`archive`（文档归档）和 `session-sync`（会话同步，模块 `@local/plugin-archive/session-sync`）。两者各自启停、各自配置、各自面板；共用同一个 npm 包只是分发方式，生命周期互不影响。完整配置、数据协议和限制见 [会话同步设计](docs/会话同步设计.md)。
 
 ### 文档归档（plugin-archive）
 
@@ -88,7 +93,7 @@ node tools/recovery/recover.mjs prune --data "<数据根>" --keep 5
 ### 发布工具（tools/）
 
 ```powershell
-# 确定性验证：包清单、patch 行 id、语法、locale、图标（34 项）
+# 确定性验证：包清单、patch 行 id、语法、locale、图标
 node tools/verify/verify.mjs --workspace personal-workspace
 
 # 隔离候选：改代码在副本里进行，避免 HMR 中途重载半成品
@@ -111,7 +116,7 @@ node tools/verify/smoke.mjs --base "$env:DSH_WEB_URL"
 
 ### 改 PowerShell 脚本的硬性要求
 
-`.ps1` 必须带 **UTF-8 BOM**。Windows PowerShell 5.1 会把无 BOM 的脚本按 ANSI 读取，中文注释会让整个脚本解析失败——表现是所有桥接动作返回 `bridge-failed`，前端看起来就是"点了没反应"。编辑工具默认写出无 BOM 的 UTF-8，所以每次改完 `.ps1` 都要补回 BOM；`verify.mjs` 现在会检查这一点（第 35 项）。
+`.ps1` 必须带 **UTF-8 BOM**。Windows PowerShell 5.1 会把无 BOM 的脚本按 ANSI 读取，中文注释会让整个脚本解析失败——表现是所有桥接动作返回 `bridge-failed`，前端看起来就是"点了没反应"。编辑工具默认写出无 BOM 的 UTF-8，所以每次改完 `.ps1` 都要补回 BOM；`verify.mjs` 会检查这一点。
 
 
 ## 四条硬规矩
@@ -133,6 +138,24 @@ node tools/verify/smoke.mjs --base "$env:DSH_WEB_URL"
   ```
 
 - 改完代码跑一次包验证：`node tools/verify/verify.mjs --workspace personal-workspace`（清单、patch 行 id、JS 语法、locale、图标、`.ps1` 的 BOM 一次查完）。
+
+### 界面回归验证
+
+三个页面遵循简约原则：保留路径、必要操作和执行结果；避免重复说明、装饰标签和无意义的空状态，不提供悬停说明提示。会话只去掉全局保存、取消按钮。路径沿用添加/移除的操作方式，点击后才保存配置；填写、失焦或执行同步都不会提交尚未添加的路径。角色和定时任务保留各自原有的提交方式，失败时保留输入并反馈错误。仓库与来源路径使用相同输入框和柔和的焦点样式。会话设置直接显示，不折叠，各条目录保持完整路径，不提取共同根目录。
+
+视觉以原有归档、日报页面为基准：浅灰背景、白色圆角卡片，沿用原有字号、间距、路径框与按钮。会话页面采用同一套样式；同步设置只保留角色、仓库和完整来源路径，常驻显示，不单列项目根目录或设备标识输入项，设备由程序自动识别。
+
+路径组件的设计范围只包括路径展示/输入行及其右侧的添加、移除操作区，沿用原有尺寸、悬停和焦点反馈。「添加」与「移除」均放在框外右边，同为 56×30px，使用固定 56px 操作列，与路径框间隔 8px；移除未显示时也保留占位，确保上下对齐。调整这些局部样式不连带修改面板布局、路径内容或保存规则；路径仍在明确点击添加/移除时保存。
+
+归档、报告与会话统一使用相同的界面基础组件，仍各自打包，不依赖其他插件的运行时状态。`tools/verify/panel-ui.browser.mjs` 使用真实 React 和无头 Chrome，接口全部由虚构数据替代，覆盖来源添加与移除、路径显式保存、输入保留、定时隔离、角色切换、报告预览、首次配置及窄窗口布局。
+
+在临时依赖项目里准备 `react@18.3.1`、`react-dom@18.3.1`，让 `NODE_PATH` 包含可用的 Playwright，然后从仓库根目录执行：
+
+```powershell
+node personal-workspace/tools/verify/panel-ui.browser.mjs --deps <临时依赖项目绝对路径>
+```
+
+截图默认写到被 Git 忽略的 `.fixtures/panel-ui-screenshots/`。测试不安装插件，也不读取真实会话。
 
 ## 命名与版本
 

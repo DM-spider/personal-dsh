@@ -3,3 +3,6 @@
       name: '@local/plugin-archive'
       config:
         root: 'D:\WorkingSet\深水工作\文档库'
+    - id: session-sync
+      name: '@local/plugin-archive/session-sync'
+      config: {}

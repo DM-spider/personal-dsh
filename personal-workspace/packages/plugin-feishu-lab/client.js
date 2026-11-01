@@ -23,7 +23,6 @@ window.__ModuleLoader__.load({
       borderStrong: 'var(--dsw-alias-border-l2, rgba(0,0,0,0.16))',
       text: 'var(--dsw-alias-label-primary, #111827)',
       dim: 'var(--dsw-alias-label-secondary, #6b7280)',
-      brand: 'var(--dsw-alias-brand-primary, #2563eb)',
       ok: 'var(--dsw-alias-state-success-primary, #10b981)',
       warn: 'var(--dsw-alias-state-warn-primary, #f59e0b)',
       err: 'var(--dsw-alias-state-error-primary, #ef4444)',
@@ -336,8 +335,9 @@ window.__ModuleLoader__.load({
      * 右侧、窗口按钮左边。指针事件只在自己这一条上打开，不挡下面的应用。
      * ------------------------------------------------------------------ */
     const ENTRY = [
-      { key: 'archive', label: '归档', status: '/archive/status', panel: true },
-      { key: 'daily-report', label: '报告', status: '/report/status', panel: true },
+      { key: 'archive', label: '归档', panel: true },
+      { key: 'daily-report', label: '报告', panel: true },
+      { key: 'session-sync', label: '会话', panel: true },
       { key: 'evolution', label: '自进化', status: '/evolution/status', action: '/evolution/scan', actionLabel: '读取文件' },
     ]
 
@@ -553,7 +553,6 @@ window.__ModuleLoader__.load({
         {
           type: 'button',
           title: props.title || undefined,
-          disabled: props.disabled,
           onClick: props.onClick,
           onMouseEnter: () => setHover(true),
           onMouseLeave: () => setHover(false),
@@ -561,7 +560,6 @@ window.__ModuleLoader__.load({
             ...T.btn,
             background: active || hover ? C.layer2 : 'transparent',
             color: active ? C.text : C.dim,
-            opacity: props.disabled ? 0.5 : 1,
           },
         },
         props.label,
@@ -600,14 +598,7 @@ window.__ModuleLoader__.load({
       const lines = []
       if (!data) lines.push('读取中…')
       else if (!data.ok) lines.push('读取失败：' + (data.error || ''))
-      else if (entry.key === 'archive') {
-        lines.push(data.fileCount + ' 篇文档' + (data.pendingCount ? ' · ' + data.pendingCount + ' 个待归属' : ''))
-        const last = data.lastRun
-        if (last && last.stats) {
-          const added = last.stats.added === undefined ? last.stats.copied : last.stats.added
-          lines.push('上次：新增 ' + (added || 0) + ' · 跳过 ' + (last.stats.skipped || 0) + ' · 失败 ' + (last.stats.failed || 0))
-        }
-      } else {
+      else {
         const counts = data.counts || {}
         lines.push('待处理 ' + (counts.todo || 0) + ' · 需人工 ' + (counts.blocked || 0) + ' · 完成 ' + (counts.done || 0))
       }

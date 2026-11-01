@@ -1,22 +1,36 @@
 {
   "name": "@local/plugin-archive",
-  "version": "0.1.0",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
-  "description": "WeChat work-document archive: copy-once, verify, dedupe, index",
+  "description": "Document archive plugin: copy downloaded documents into project folders",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./session-sync": "./session-sync/index.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg"],
+  "files": [
+    "index.js",
+    "cron.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "session-sync/*.js"
+  ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
     }
   }
 }

@@ -6,7 +6,7 @@
   "description": "个人工作平台：dsh 桌面版插件组合",
   "packageManager": "pnpm@10",
   "scripts": {
-    "check": "node scripts/check-syntax.mjs"
+    "check": "node tools/verify/verify.mjs --workspace ."
   },
   "workspaces": ["packages/*"]
 }

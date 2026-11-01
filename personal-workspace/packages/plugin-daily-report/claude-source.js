@@ -15,7 +15,7 @@ import { join } from 'node:path'
 
 const MAX_TURNS = 400
 
-export function clip(text, max) {
+function clip(text, max) {
   const value = String(text || '').replace(/\s+/g, ' ').trim()
   return value.length > max ? value.slice(0, max) + '…' : value
 }
