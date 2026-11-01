@@ -45,8 +45,8 @@ async function codexFixture(dir, now, id = 'codex-one') {
   await mkdir(join(root, '2020', '01', '01'), { recursive: true })
   const rows = [
     { type: 'session_meta', timestamp: stamp(now - 200 * DAY), payload: { id, cwd: 'D:\\WorkingSet\\项目甲' } },
-    { type: 'response_item', ordinal: 1, timestamp: stamp(now - 31 * DAY), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'too old' }] } },
-    { type: 'response_item', ordinal: 2, timestamp: stamp(now - 30 * DAY), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'boundary' }] } },
+    { type: 'response_item', ordinal: 1, timestamp: stamp(now - 8 * DAY), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'too old' }] } },
+    { type: 'response_item', ordinal: 2, timestamp: stamp(now - 7 * DAY), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'boundary' }] } },
     { type: 'response_item', ordinal: 3, timestamp: stamp(now - 10000), payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '完成项目甲功能' }] } },
     { type: 'response_item', ordinal: 4, timestamp: stamp(now - 9000), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '结果'.repeat(600) }] } },
   ]
@@ -76,6 +76,11 @@ test('all four sources preserve text and project identity, include an old sessio
   assert.equal(events.find(x => x.type === 'assistant/message').data.message.content.length, 1200)
   assert.equal(projectOf('D:\\WorkingSetElse\\X', 'D:\\WorkingSet'), null)
   assert.equal(projectOf('D:\\WorkingSet\\..\\Other', 'D:\\WorkingSet'), null)
+  // 采集范围可配置：1 天窗口不再包含 7 天前那条边界消息。
+  const narrow = await collectSources({ projectRoot: 'D:\\WorkingSet', windowDays: 1, sources: [{ kind: 'codex', path: codex.root, enabled: true }] }, query, now)
+  assert.equal(narrow.errors.length, 0)
+  assert.equal(narrow.start, now - DAY)
+  assert.ok(!JSON.stringify(narrow.sessions).includes('boundary'))
   const output = join(dir, 'output'); await mkdir(output)
   const first = await saveArchive(output, 'pc-a', collected, now)
   const second = await saveArchive(output, 'pc-a', collected, now + 1000)
@@ -197,6 +202,13 @@ test('shared Git transport core matches and report deduplication preserves repea
 
 test('config validation rejects overlapping paths and invalid settings; real routes persist role and schedule', () => scratch(async dir => {
   assert.throws(() => validateConfig({ deviceId: '../pc' }))
+  // 中文主机名生成默认设备标识时也必须落在 ASCII 白名单里。
+  assert.match(validateConfig({}).deviceId, /^[a-z0-9][a-z0-9_-]{0,63}$/)
+  assert.equal(validateConfig({}).windowDays, 7)
+  assert.equal(validateConfig({ windowDays: 14 }).windowDays, 14)
+  assert.throws(() => validateConfig({ windowDays: 0 }))
+  assert.throws(() => validateConfig({ windowDays: 400 }))
+  assert.throws(() => validateConfig({ windowDays: 1.5 }))
   assert.throws(() => validateConfig({ cron: '1/2/3 * * * *' }))
   assert.equal(validateConfig({ intervalMinutes: 15 }).cron, '*/15 * * * *')
   assert.throws(() => validateConfig({ repository: dir, sources: [{ kind: 'codex', path: join(dir, 'input'), enabled: true }] }))

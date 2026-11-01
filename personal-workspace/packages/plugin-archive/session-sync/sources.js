@@ -4,6 +4,8 @@ import { readdir, readFile, lstat, open } from 'node:fs/promises'
 import { basename, join, posix, win32 } from 'node:path'
 
 export const DAY = 86_400_000
+/** 默认采集窗口（天）；面板可改，validateConfig 限制在 1–365。 */
+export const DEFAULT_WINDOW_DAYS = 7
 export const hash = value => createHash('sha256').update(String(value)).digest('hex')
 export const pathKey = value => (win32.isAbsolute(String(value || '')) ? win32.normalize(String(value)) : posix.normalize(String(value || ''))).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 export const safeName = value => (String(value).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').slice(0, 48) || 'unknown').replace(/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i, '_$1$2')
@@ -13,7 +15,8 @@ export function projectOf(cwd, root) {
   const name = key.slice(base.length + 1).split('/')[0]
   if (!name || name === '.' || name === '..') return null
   const path = String(root).replace(/[\\/]+$/, '') + (String(root).includes('\\') ? '\\' : '/') + name
-  return { path, key: safeName(name) + '-' + hash(pathKey(path)).slice(0, 8) }
+  // 仓库里的项目目录直接用项目名（项目根目录下第一级目录，统一小写），不再附路径指纹。
+  return { path, key: safeName(name) }
 }
 
 /** Identify standard folders or sample custom folders without reading entire transcripts. */
@@ -131,7 +134,8 @@ function normalizeRow(kind, row) {
 }
 
 export async function collectSources(config, sessionQuery, now = Date.now()) {
-  const start = now - 30 * DAY, sessions = new Map(), errors = [], warnings = []
+  const days = Number.isInteger(config.windowDays) && config.windowDays > 0 ? config.windowDays : DEFAULT_WINDOW_DAYS
+  const start = now - days * DAY, sessions = new Map(), errors = [], warnings = []
   const keep = (kind, id, cwd, title, rows) => {
     const project = projectOf(cwd, config.projectRoot)
     if (!project) { warnings.push({ source: kind, code: 'outside-project-root', sessionId: id }); return }

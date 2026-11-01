@@ -600,6 +600,7 @@ window.__ModuleLoader__.load({
       const [newPath, setNewPath] = useState('')
       const [newRepository, setNewRepository] = useState('')
       const [cronDraft, setCronDraft] = useState(null)
+      const [windowDraft, setWindowDraft] = useState(null)
       const writing = useRef(false)
       const revision = useRef(0)
       const loadSequence = useRef(0)
@@ -637,6 +638,7 @@ window.__ModuleLoader__.load({
           if (!result.ok) { setNote({ tone: 'err', text: result.message || result.error || '配置保存失败' }); return false }
           setState(current => ({ ...current, config: result.config }))
           if ('cron' in patch) setCronDraft(null)
+          if ('windowDays' in patch) setWindowDraft(null)
           setNote(null)
           return true
         } finally {
@@ -686,7 +688,7 @@ window.__ModuleLoader__.load({
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
               h('div', null, h('h1', { style: S.title }, '会话同步'),
-                h('div', { style: S.subtitle }, collector ? '收集端' : '上传端 · 最近 30 天')),
+                h('div', { style: S.subtitle }, collector ? '收集端' : '上传端 · 最近 ' + config.windowDays + ' 天')),
               h('button', { type: 'button', style: S.primary, disabled: blocked || !config.repository, onClick: run }, running.current || state.busy ? '同步中…' : collector ? '立即拉取' : '立即上传'))),
           h(Notice, { note }),
           h(Section, {
@@ -723,6 +725,24 @@ window.__ModuleLoader__.load({
                 h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-role', style: S.syncLabel }, '本机角色'),
                   h('select', { id: 'sync-role', value: config.role, disabled: blocked, style: { ...S.input, background: C.layer1, fontFamily: 'inherit', flex: '0 1 160px', width: 160 }, onChange: event => save({ role: event.target.value }) },
                     h('option', { value: 'collector' }, '收集端'), h('option', { value: 'uploader' }, '上传端'))),
+                h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-window', style: S.syncLabel }, '采集范围'),
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                    h('input', { id: 'sync-window', type: 'number', min: 1, max: 365, step: 1, inputMode: 'numeric', 'aria-label': '采集天数',
+                      style: { ...S.input, width: 96, flex: '0 0 96px', background: C.layer1 },
+                      value: windowDraft ?? String(config.windowDays), disabled: blocked,
+                      onChange: event => setWindowDraft(event.target.value),
+                      onBlur: event => {
+                        const days = Number(event.target.value)
+                        if (!Number.isInteger(days) || days < 1 || days > 365) {
+                          setWindowDraft(null)
+                          setNote({ tone: 'err', text: '采集范围必须是 1–365 的整数天数' })
+                          return
+                        }
+                        if (days === config.windowDays) setWindowDraft(null)
+                        else save({ windowDays: days })
+                      },
+                      onKeyDown: event => { if (event.key === 'Enter') event.currentTarget.blur() } }),
+                    h('span', { style: { fontSize: 12, color: C.dim } }, '天'))),
                 h('div', { style: S.syncField },
                   h('span', { style: S.syncLabel }, '会话仓库'),
                   h('div', { style: { flex: 1, minWidth: 0 } }, config.repository

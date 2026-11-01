@@ -19,8 +19,16 @@ function legacyCron(raw) {
   return '0 */' + Math.max(1, Math.round(minutes / 60)) + ' * * *'
 }
 
+/** 默认设备标识必须落在 validateConfig 的 ASCII 白名单里：中文主机名、空格和点号一律折叠掉。 */
+function defaultDeviceId() {
+  const seed = hostname() + homedir()
+  const ascii = safeName(hostname()).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
+  const suffix = hash(seed).slice(0, 6)
+  return (ascii ? ascii + '-' + suffix : 'device-' + suffix).slice(0, 64)
+}
+
 function defaults() {
-  return { version: 1, role: 'collector', deviceId: safeName(hostname()).toLowerCase() + '-' + hash(hostname() + homedir()).slice(0, 6),
+  return { version: 1, role: 'collector', deviceId: defaultDeviceId(), windowDays: 7,
     projectRoot: 'D:\\WorkingSet', repository: '', cron: DEFAULT_CRON, enabled: false,
     sources: [
       { kind: 'dsh', path: '', enabled: true },
@@ -32,6 +40,8 @@ export function validateConfig(raw) {
   const cfg = { ...defaults(), ...raw, version: 1 }
   if (!['collector', 'uploader'].includes(cfg.role)) throw new Error('请选择收集端或上传端')
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(cfg.deviceId)) throw new Error('设备标识限小写字母、数字、短横线和下划线，最多 64 字符')
+  cfg.windowDays = Number(cfg.windowDays)
+  if (!Number.isInteger(cfg.windowDays) || cfg.windowDays < 1 || cfg.windowDays > 365) throw new Error('采集范围必须是 1–365 的整数天数')
   if (!isAbsolute(cfg.projectRoot)) throw new Error('项目根目录必须是绝对地址')
   cfg.projectRoot = resolve(cfg.projectRoot)
   if (cfg.repository && !isAbsolute(cfg.repository)) throw new Error('会话仓库必须是绝对地址')

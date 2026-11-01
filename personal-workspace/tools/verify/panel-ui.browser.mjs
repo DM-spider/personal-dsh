@@ -43,7 +43,7 @@ await mkdir(output, { recursive: true })
 let checks = 0
 const now = Date.now()
 const config = {
-  role: 'uploader', deviceId: 'pc-b', repository: 'D:\\SessionArchive', projectRoot: 'D:\\WorkingSet', cron: '*/30 * * * *', enabled: false,
+  role: 'uploader', deviceId: 'pc-b', windowDays: 7, repository: 'D:\\SessionArchive', projectRoot: 'D:\\WorkingSet', cron: '*/30 * * * *', enabled: false,
   sources: [{ kind: 'dsh', path: '', enabled: true }, { kind: 'codex', path: 'C:\\AgentData\\codex', enabled: true }, { kind: 'workbuddy', path: 'C:\\AgentData\\buddy', enabled: true }],
 }
 let sync = { ok: true, config, devices: [{ deviceId: 'pc-b', scannedThrough: now, errors: [] }], pendingMessages: 2,
