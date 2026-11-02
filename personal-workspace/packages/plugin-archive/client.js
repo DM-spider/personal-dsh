@@ -592,9 +592,15 @@ window.__ModuleLoader__.load({
       syncLabel: { width: 76, flex: '0 0 76px', fontSize: 12, color: C.dim },
     }
 
+    // 面板打开前就预取一次状态，之后再进来直接用缓存渲染，不再闪“正在读取”。
+    let sessionSyncWarm = null
+    callJson('/session-sync/status').then((result) => {
+      if (result && result.ok) sessionSyncWarm = result
+    }).catch(() => {})
+
     function SessionSyncPanel() {
       const labels = { dsh: 'DSH', codex: 'Codex', claude: 'Claude Code', workbuddy: 'WorkBuddy' }
-      const [state, setState] = useState(null)
+      const [state, setState] = useState(sessionSyncWarm)
       const [busy, setBusy] = useState('')
       const [note, setNote] = useState(null)
       const [newPath, setNewPath] = useState('')
@@ -613,6 +619,7 @@ window.__ModuleLoader__.load({
         const next = await callJson('/session-sync/status')
         if (!alive.current || writing.current || version !== revision.current || sequence !== loadSequence.current) return
         if (!next.ok) { setNote({ tone: 'err', text: next.message || next.error || '读取会话状态失败' }); return }
+        sessionSyncWarm = next
         setState(next)
       }, [])
       useEffect(() => {
@@ -672,8 +679,16 @@ window.__ModuleLoader__.load({
         const path = newRepository.trim()
         if (path && await save({ repository: path })) setNewRepository('')
       }
-      if (!state) return h('div', { style: S.root, className: 'pw-panel' }, h('style', null, BASE_CSS),
-        h('div', { style: S.shell, className: 'pw-panel-shell' }, h('h1', { style: S.title }, '会话同步'), h('div', { style: S.empty }, '正在读取设置…'), h(Notice, { note })))
+      if (!state) return h('div', { style: S.root, className: 'pw-panel pw-arc' },
+        h('style', null, BASE_CSS + ARC_RULES),
+        h('div', { style: S.shell, className: 'pw-panel-shell' },
+          h('header', { style: S.header },
+            h('div', { style: S.headerTop },
+              h('div', null, h('h1', { style: S.title }, '会话'), h('div', { style: S.subtitle }, '正在读取同步设置…')),
+              h('button', { type: 'button', style: { ...S.primary, opacity: 0.5 }, disabled: true }, '同步中…'))),
+          h(Notice, { note }),
+          h(Record, { title: '最近同步', empty: '正在读取…', stats: [], body: [] }),
+          h(Section, { title: '同步设置', body: h('div', { style: S.empty }, '正在读取…') })))
       const config = state.config
       const collector = config.role === 'collector'
       const last = state.last
@@ -687,7 +702,7 @@ window.__ModuleLoader__.load({
         h('div', { style: S.shell, className: 'pw-panel-shell' },
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
-              h('div', null, h('h1', { style: S.title }, '会话同步'),
+              h('div', null, h('h1', { style: S.title }, '会话'),
                 h('div', { style: S.subtitle }, collector ? '收集端' : '上传端 · 最近 ' + config.windowDays + ' 天')),
               h('button', { type: 'button', style: S.primary, disabled: blocked || !config.repository, onClick: run }, running.current || state.busy ? '同步中…' : collector ? '立即拉取' : '立即上传'))),
           h(Notice, { note }),
@@ -725,7 +740,7 @@ window.__ModuleLoader__.load({
                 h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-role', style: S.syncLabel }, '本机角色'),
                   h('select', { id: 'sync-role', value: config.role, disabled: blocked, style: { ...S.input, background: C.layer1, fontFamily: 'inherit', flex: '0 1 160px', width: 160 }, onChange: event => save({ role: event.target.value }) },
                     h('option', { value: 'collector' }, '收集端'), h('option', { value: 'uploader' }, '上传端'))),
-                h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-window', style: S.syncLabel }, '采集范围'),
+                !collector ? h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-window', style: S.syncLabel }, '采集范围'),
                   h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
                     h('input', { id: 'sync-window', type: 'number', min: 1, max: 365, step: 1, inputMode: 'numeric', 'aria-label': '采集天数',
                       style: { ...S.input, width: 96, flex: '0 0 96px', background: C.layer1 },
@@ -742,7 +757,7 @@ window.__ModuleLoader__.load({
                         else save({ windowDays: days })
                       },
                       onKeyDown: event => { if (event.key === 'Enter') event.currentTarget.blur() } }),
-                    h('span', { style: { fontSize: 12, color: C.dim } }, '天'))),
+                    h('span', { style: { fontSize: 12, color: C.dim } }, '天'))) : null,
                 h('div', { style: S.syncField },
                   h('span', { style: S.syncLabel }, '会话仓库'),
                   h('div', { style: { flex: 1, minWidth: 0 } }, config.repository
@@ -818,6 +833,7 @@ window.__ModuleLoader__.load({
         '.pw-panel button,.pw-panel input,.pw-panel select{font-family:inherit}',
         '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary{transition:background .15s,border-color .15s}',
         '.pw-panel :is(button,input,select,summary):focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
+        '.pw-panel :is(input,select):focus-visible{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         '.pw-panel button:disabled{cursor:default}',
         '.pw-panel button:disabled:not(.pw-path-remove){opacity:.45}',
         '.pw-panel .pw-panel-stats>span{white-space:nowrap}',

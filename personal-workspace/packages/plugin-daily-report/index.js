@@ -1046,6 +1046,8 @@ async function countReports(root) {
 
 /* -------------------------------- 生成 -------------------------------- */
 
+const REPORT_OUTLINE_RULES = '\n统一排版规则：章节只用规定名称的 ## 标题且不编号。项目或主题只用 ### 1. 名称 的形式并在每个章节内从 1 连续编号，不使用四级标题。项目内容用 - 开头的简短列表，不混用圆点、星号或中文序号。仅在表达有先后依赖的操作步骤时使用 1. 2. 数字列表。章节、项目标题和正文之间各空一行，不用加粗文字代替标题，不重复输出报告主标题。'
+
 const DAILY_SYSTEM = [
   '你是一名严谨的工作助理。用户会把 AI 编程助手当天的工作记录（已按任务分组、去掉原始对话噪声）交给你，请整理成一份给人看的工作日报。',
   '',
@@ -1056,9 +1058,13 @@ const DAILY_SYSTEM = [
   '4. 文件名、数字、结论照实保留；有产出就写清文件名，过长的路径只留文件名。',
   '5. 结构固定为下面三个二级标题，没有内容的小节写“无”：',
   '## 今天做了什么',
-  '## 进行中',
-  '## 问题与阻塞',
-  '6. “今天做了什么”按事情写 4–10 条，每条不超过 60 字，写清做了什么、结果是什么；事情超过 3 件时用 ### 分任务，每个任务下 1–3 条。全文 700 字以内。不要写一级标题，不要加总结段。',
+  '## 未完成事项',
+  '## 问题与建议',
+  '6. “今天做了什么”按任务合并，每项写清采取的行动和已经确认的结果或产出，不在不同小节重复；按实际任务数量写，不凑条数。多个任务用 ### 任务名称 分组，每项 1–3 条。',
+  '7. “未完成事项”只写仍在推进或被阻塞的工作，说明当前状态和下一步需要完成或确认的动作；不把待验证写成已完成。',
+  '8. 最后的“问题与建议”复盘当天使用 AG（AI Agent）协作的情况，围绕需求表达、上下文提供、任务拆分、工具选择、结果验收等有记录依据的方面写 1–3 条。每条在同一段写清具体问题、造成的影响和下一次可执行的改法，不拆成两份重复列表。工具自身故障不能直接归咎于用户。',
+  '9. 建议不能冒充已发生的事实或已确定的计划，不凭空判断用户能力，不写泛泛的提高效率或加强学习；证据不足时写“记录不足以判断 AG 使用中的具体问题”。确有帮助时才推荐工具或 skills，不要求凑类别；已安装的能力只能依据输入清单确认，未知安装状态须注明未确认。',
+  '10. 全文 900 字以内。只用二级章节标题、三级任务标题和简短无序列表，章节之间空一行，不用表格或装饰符号。不要写一级标题，不要加总结段。',
 ].join('\n')
 
 const WEEKLY_SYSTEM = [
@@ -1080,7 +1086,10 @@ const WEEKLY_SYSTEM = [
   '（每件事一节，按重要度排序）',
   '## 下周计划',
   '（无序列表，2–4 条）',
-  '7. 全文 700 字以内。不要写一级标题，不要加总结段，不要写风险与待确认。',
+  '## 问题与建议',
+  '（复盘本周使用 AG 的问题与改进方法）',
+  '7. “问题与建议”放在最后，依据日报中有记录的 AG 协作问题写 1–3 条，每条写清问题、影响和下次可执行的改法；同类问题合并，跨天重复才可称为反复出现，已解决的问题应注明状态。不能把某天的建议当作之后已经执行的事实，不虚构用户能力或工具安装状态；没有依据写“记录不足以判断 AG 使用中的具体问题”。',
+  '8. 本周重点只概括结果，进展与产出补充必要证据，避免重复叙述。列表数量按材料多少调整，不凑条数。全文 900 字以内。不要写一级标题，不要加总结段，不用表格或装饰符号。',
 ].join('\n')
 
 const MONTHLY_SYSTEM = [
@@ -1100,9 +1109,10 @@ const MONTHLY_SYSTEM = [
   '- 产出：……',
   '## 下月计划',
   '（无序列表）',
-  '## 风险与待确认',
-  '（无序列表）',
-  '6. 全文 800 字以内。不要写一级标题。',
+  '## 问题与建议',
+  '（复盘本月使用 AG 的问题与改进方法）',
+  '6. 最后一节依据日报复盘 AG 协作方式，优先选择重复出现或影响明显的 1–3 个问题，每条写清问题、影响和可执行的改法；只有多天记录支持时才能判断趋势，已解决的问题注明状态，不把旧建议写成已执行的改进。证据不足写“记录不足以判断 AG 使用中的具体问题”。项目风险与待确认事项写进对应事项或下月计划，不混入协作反馈。',
+  '7. 重点概括结果，进展与产出补充证据，不重复凑数。全文 1000 字以内，章节之间空一行，只用二三级标题和简短列表，不用表格或装饰符号。不要写一级标题，不要加总结段。',
 ].join('\n')
 
 const STUDY_DAILY_SYSTEM = [
@@ -1112,11 +1122,15 @@ const STUDY_DAILY_SYSTEM = [
   '1. 按主题分组写，不要按会话或轮次罗列；同一主题的多次来回合并成一条。',
   '2. 每条说清“学了什么、理解到什么程度、有什么产出（笔记、代码、提问）”。',
   '3. 只写记录里有依据的内容，不推测、不编造；没弄懂的地方要如实写出来。',
-  '4. 结构固定为下面三个二级标题，没有内容的小节写“无”：',
+  '4. 结构固定为下面四个二级标题，没有内容的小节写“无”：',
   '## 今天学了什么',
   '## 理解与产出',
   '## 还没弄懂',
-  '5. “今天学了什么”写 3–8 条，每条不超过 60 字；全文 700 字以内。不要写一级标题，不要加总结段。',
+  '## 建议',
+  '5. “今天学了什么”写 3–8 条，每条不超过 60 字。',
+  '6. “还没弄懂”只写记录里真实存在的卡点；没有就写“无”。',
+  '7. “建议”针对上面的卡点写 1–3 条，每条不超过 60 字，尽量覆盖：现成的工具、开源项目、教材或资料（不限于已安装，可以是用户还没发现、需要另外获取的，写清名称、用途和“已安装/需安装”；不确定就写检索关键词，不要编造）；可用的 skills（已装的从「已安装 skills」清单选，更合适的未装能力写“需安装：名称”）；具体做法（1–2 步能立刻做的练习或查证）。',
+  '8. 全文 900 字以内。不要写一级标题，不要加总结段。',
 ].join('\n')
 
 const STUDY_WEEKLY_SYSTEM = [
@@ -1138,7 +1152,9 @@ const STUDY_WEEKLY_SYSTEM = [
   '（无序列表）',
   '## 下周计划',
   '（无序列表）',
-  '6. 全文 700 字以内。不要写一级标题。',
+  '## 建议',
+  '6. 最后一节针对日报中真实的学习卡点和 AG 协作问题写 1–3 条具体改法，同类问题合并，明确问题和可执行动作；不要重复下周学习计划，不将旧建议当作已完成的练习，没有依据写“暂无有依据的建议”。',
+  '7. 全文 900 字以内，章节之间空一行，只用二三级标题和简短列表，不用表格或装饰符号。不要写一级标题。',
 ].join('\n')
 
 const STUDY_MONTHLY_SYSTEM = [
@@ -1159,7 +1175,9 @@ const STUDY_MONTHLY_SYSTEM = [
   '（无序列表）',
   '## 下月计划',
   '（无序列表）',
-  '5. 全文 800 字以内。不要写一级标题。',
+  '## 建议',
+  '5. 下月计划只来自未掌握或明确要继续学习的主题，没有依据写“暂无明确计划”。最后的建议选 1–3 个有记录的学习或 AG 协作问题，给出具体改法；多天有依据才判断反复出现或掌握趋势，不把旧建议当作已执行的练习，没有依据写“暂无有依据的建议”。',
+  '6. 全文 1000 字以内，章节之间空一行，只用二三级标题和简短列表，不用表格或装饰符号。不要写一级标题。',
 ].join('\n')
 
 async function callModel(rt, system, user, maxTokens) {
@@ -1210,6 +1228,24 @@ async function callModel(rt, system, user, maxTokens) {
   return { text: trimmed, provider, model, finish, usage }
 }
 
+/** 当前可用的 skills 清单，供日报的“建议”引用；拿不到就返回空数组。 */
+async function listSkills(rt) {
+  try {
+    const service = typeof rt.ctx.get === 'function' ? rt.ctx.get('skills') : undefined
+    if (!service || typeof service.list !== 'function') return []
+    const list = await service.list({})
+    return (Array.isArray(list) ? list : [])
+      .slice(0, 60)
+      .map((item) => ({
+        name: String((item && item.name) || ''),
+        description: String((item && (item.description || item.whenToUse)) || '').replace(/\s+/g, ' ').slice(0, 120),
+      }))
+      .filter((item) => item.name)
+  } catch (_error) {
+    return []
+  }
+}
+
 /** 空回复或撞上输出上限时，放大预算再试；实在不行就用最后一次的文本。 */
 async function callModelWithRetry(rt, system, user, maxTokens) {
   let budget = maxTokens
@@ -1247,7 +1283,7 @@ function extractSection(text, names) {
 }
 
 /** 把一天的会话压成模型能读的摘要，保留请求、结论、产物，去掉原始对话。 */
-function buildDailyDigest(sessions, range, meta) {
+function buildDailyDigest(sessions, range, meta, skills) {
   const lines = []
   const totals = meta.stats || {}
   lines.push(`日期：${shortLabelOf('daily', dayOf(range.start), range).text}（${weekdayOf(range.start)}）`)
@@ -1275,6 +1311,12 @@ function buildDailyDigest(sessions, range, meta) {
     lines.push('', '[工具报错]')
     for (const item of problems.slice(0, 12)) {
       lines.push(`- ${item.error.tool}：${clip(item.error.message, 110)}`)
+    }
+  }
+  if (Array.isArray(skills) && skills.length > 0) {
+    lines.push('', '[已安装 skills]（本机已装的清单；建议里推荐未安装的能力时写明“需安装”）')
+    for (const skill of skills.slice(0, 40)) {
+      lines.push(`- ${skill.name}：${clip(skill.description, 90)}`)
     }
   }
   return lines.join('\n')
@@ -1320,19 +1362,56 @@ function cleanModelText(text) {
   return lines.join('\n').trim()
 }
 
-/** 标题和列表前后补空行，保证大纲在 Markdown 里也是分开的。 */
+/** 统一章节 项目编号与列表 保持代码块内的原始内容 */
 function normalizeMarkdown(text) {
+  const chapters = new Set(['今天做了什么', '未完成事项', '问题与建议', '进行中', '问题与不足', '问题与阻塞', '本周重点', '本月重点', '进展与产出', '下周计划', '下月计划', '风险与待确认', '今天学了什么', '理解与产出', '还没弄懂', '建议', '本周学习重点', '本月学习重点', '掌握情况', '待巩固'])
   const out = []
+  let project = 0
+  const orders = new Map()
+  let fence = null
   for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.replace(/\s+$/, '')
+    let line = raw.replace(/\s+$/, '')
+    const codeFence = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (codeFence) {
+      if (!fence) fence = codeFence[1]
+      else if (codeFence[1][0] === fence[0] && codeFence[1].length >= fence.length) fence = null
+      out.push(line)
+      continue
+    }
+    if (fence) { out.push(raw); continue }
+    const title = line.trim().replace(/^#{1,6}\s+/, '').replace(/^\*\*(.*?)\*\*$/, '$1')
+      .replace(/^(?:第[一二三四五六七八九十百\d]+[章节部分]+\s*|[一二三四五六七八九十百]+[、.．]\s*|\d+(?:\.\d+)*[.．、)）]?\s+)/, '').replace(/[：:]$/, '').trim()
+    if (chapters.has(title)) {
+      line = '## ' + title
+      project = 0
+    } else if (/^#{2,6}\s+/.test(line.trim())) {
+      line = '### ' + (++project) + '. ' + title
+    } else if (/^#\s+/.test(line.trim())) {
+      // 主标题由 headerOf 统一生成 不接收模型重复输出的报告标题
+      continue
+    } else if (/^\s*[-*+•·]\s+/.test(line)) {
+      line = line.replace(/^(\s*)[-*+•·]\s+/, '$1- ')
+    } else if (/^\s*\d+[.．、)）]\s*/.test(line)) {
+      const previous = out.filter((item) => item.trim()).at(-1) || ''
+      if (!/^\s*\d+\.\s/.test(previous)) orders.clear()
+      line = line.replace(/^(\s*)\d+[.．、)）]\s*/, (_match, indent) => {
+        const depth = indent.length
+        for (const level of orders.keys()) if (level > depth) orders.delete(level)
+        const order = (orders.get(depth) || 0) + 1
+        orders.set(depth, order)
+        return indent + order + '. '
+      })
+    }
     const heading = /^#{1,6}\s/.test(line)
     const bullet = /^\s*(?:[-*+]|\d+[.)])\s/.test(line)
     const previous = out.length > 0 ? out[out.length - 1] : ''
+    if (!line.trim() && !previous.trim()) continue
     if (heading && previous.trim() !== '') out.push('')
-    if (bullet && previous.trim() !== '' && !/^\s*(?:[-*+]|\d+[.)])\s/.test(previous)) out.push('')
+    else if (line.trim() && /^#{1,6}\s/.test(previous)) out.push('')
+    else if (bullet && previous.trim() !== '' && !/^\s*(?:[-*+]|\d+[.)])\s/.test(previous)) out.push('')
     out.push(line)
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  return out.join('\n').trim()
 }
 
 function buildSpanInput(period, range, dailies, missing, cap) {
@@ -1342,9 +1421,22 @@ function buildSpanInput(period, range, dailies, missing, cap) {
   if (missing.length > 0) lines.push(`缺 ${missing.length} 天日报：${missing.map((day) => day.slice(5)).join('、')}`)
   for (const item of dailies) {
     lines.push('', `=== ${item.day} ${weekdayOf(dayStart(item.day))} ===`)
-    lines.push(clip(stripDailyHeading(item.text).replace(/\n{2,}/g, '\n'), cap))
+    // 每节独立保留摘要 避免正文开头耗尽预算后丢掉末尾的问题与建议
+    lines.push(summarizeDailySections(item.text, cap))
   }
   return lines.join('\n')
+}
+
+function summarizeDailySections(text, cap) {
+  const body = stripDailyHeading(text).replace(/\n{2,}/g, '\n').trim()
+  if (body.length <= cap) return body
+  const sections = body.split(/(?=^##\s)/m).filter((part) => part.trim())
+  if (sections.length <= 1) return clip(body, cap)
+  const budget = Math.max(1, Math.floor((cap - sections.length + 1) / sections.length))
+  return sections.map((section) => {
+    const value = section.trim()
+    return value.length <= budget ? value : value.slice(0, budget - 1) + '…'
+  }).join('\n')
 }
 
 function aggregateDailies(dailies) {
@@ -1371,9 +1463,9 @@ function headerOf(scope, period, key, range, meta, detail) {
 
 function emptyDailySections(scope) {
   if (scope === 'study') {
-    return ['## 今天学了什么', '', '无。项目内没有会话记录。', '', '## 理解与产出', '', '无。', '', '## 还没弄懂', '', '无。', ''].join('\n')
+    return ['## 今天学了什么', '', '无。项目内没有会话记录。', '', '## 理解与产出', '', '无。', '', '## 还没弄懂', '', '无。', '', '## 建议', '', '无。', ''].join('\n')
   }
-  return ['## 今天做了什么', '', '无。项目内没有会话记录。', '', '## 进行中', '', '无。', '', '## 问题与阻塞', '', '无。', ''].join('\n')
+  return ['## 今天做了什么', '', '无。项目内没有会话记录。', '', '## 未完成事项', '', '无。', '', '## 问题与建议', '', '记录不足以判断 AG 使用中的具体问题。', ''].join('\n')
 }
 
 async function composeDaily(rt, scope, key, range, sessions, meta) {
@@ -1390,10 +1482,11 @@ async function composeDaily(rt, scope, key, range, sessions, meta) {
     meta.model = { skipped: true, reason: 'no-session' }
     return headerOf(scope, 'daily', key, range, meta, coverage) + emptyDailySections(scope) + '\n'
   }
-  const digest = buildDailyDigest(sessions, range, meta)
-  const system = scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM
+  const skills = await listSkills(rt)
+  const digest = buildDailyDigest(sessions, range, meta, skills)
+  const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + REPORT_OUTLINE_RULES
   try {
-    const out = await callModelWithRetry(rt, system, digest, 2400)
+    const out = await callModelWithRetry(rt, system, digest, 3200)
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
     return headerOf(scope, 'daily', key, range, meta, coverage + '；由 ' + out.model + ' 整理') + normalizeMarkdown(cleanModelText(out.text)) + '\n'
   } catch (error) {
@@ -1418,9 +1511,9 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
   const covered = '依据 ' + items.length + ' 天日报' + missingText
   const cap = period === 'weekly' ? 1200 : 500
   const input = buildSpanInput(period, range, items, missing, cap)
-  const system = scope === 'study'
+  const system = (scope === 'study'
     ? (period === 'weekly' ? STUDY_WEEKLY_SYSTEM : STUDY_MONTHLY_SYSTEM)
-    : (period === 'weekly' ? WEEKLY_SYSTEM : MONTHLY_SYSTEM)
+    : (period === 'weekly' ? WEEKLY_SYSTEM : MONTHLY_SYSTEM)) + REPORT_OUTLINE_RULES
 
   try {
     const out = await callModelWithRetry(rt, system, input, period === 'weekly' ? 4000 : 5000)

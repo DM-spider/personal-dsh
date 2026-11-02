@@ -81,24 +81,24 @@ window.__ModuleLoader__.load({
         else if (/^##\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH2 }, inline(line.slice(3))))
         else if (/^###\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH3 }, inline(line.slice(4))))
         else if (/^>\s?/.test(line)) nodes.push(h('div', { key: index, style: S.docQuote }, inline(line.replace(/^>\s?/, ''))))
-        else if (/^\s*-\s/.test(line)) {
+        else if (/^\s*[-*+•·]\s/.test(line)) {
           const indent = /^\s*/.exec(line)[0].length
           nodes.push(
             h(
               'div',
               { key: index, style: { ...S.docBullet, paddingLeft: indent >= 2 ? 18 : 0 } },
-              h('span', { style: S.bullet }, '·'),
-              h('span', { style: S.docBulletText }, inline(line.replace(/^\s*-\s/, ''))),
+              h('span', { style: S.bullet }, '•'),
+              h('span', { style: S.docBulletText }, inline(line.replace(/^\s*[-*+•·]\s/, ''))),
             ),
           )
-        } else if (/^\s*\d+[.、)]\s/.test(line)) {
+        } else if (/^\s*\d+[.．、)）]\s*/.test(line)) {
           const marker = /^\s*(\d+)/.exec(line)[1]
           nodes.push(
             h(
               'div',
-              { key: index, style: S.docBullet },
+              { key: index, style: { ...S.docBullet, paddingLeft: /^\s{2,}/.test(line) ? 18 : 0 } },
               h('span', { style: S.bulletNumber }, marker + '.'),
-              h('span', { style: S.docBulletText }, inline(line.replace(/^\s*\d+[.、)]\s/, ''))),
+              h('span', { style: S.docBulletText }, inline(line.replace(/^\s*\d+[.．、)）]\s*/, ''))),
             ),
           )
         } else if (!line.trim()) nodes.push(h('div', { key: index, style: { height: 6 } }))
@@ -571,14 +571,14 @@ window.__ModuleLoader__.load({
       filePath: { flex: '1 1 320px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
       preview: { maxHeight: 560, overflow: 'auto', borderRadius: 10, background: C.layer1, padding: 20 },
       doc: { fontSize: 13, lineHeight: 1.78, color: C.text, wordBreak: 'break-word', overflowWrap: 'anywhere' },
-      docH1: { fontSize: 16, fontWeight: 600, letterSpacing: '-0.01em', marginBottom: 10 },
-      docH2: { fontSize: 13, fontWeight: 600, color: C.text, marginTop: 22, marginBottom: 8 },
-      docH3: { fontSize: 13, fontWeight: 600, color: C.text, marginTop: 14, marginBottom: 3 },
+      docH1: { fontSize: 21, lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em', marginBottom: 14 },
+      docH2: { fontSize: 17, lineHeight: 1.5, fontWeight: 650, color: C.text, marginTop: 28, marginBottom: 10 },
+      docH3: { fontSize: 14, lineHeight: 1.6, fontWeight: 600, color: C.text, marginTop: 18, marginBottom: 6 },
       docQuote: { fontSize: 11.5, color: C.dim, paddingLeft: 10, borderLeft: '2px solid ' + C.border, marginBottom: 10 },
       docP: { margin: '0 0 7px', minWidth: 0 },
-      docBullet: { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '2px 0' },
-      bullet: { color: C.faint, flex: '0 0 auto', lineHeight: '23px' },
-      bulletNumber: { color: C.faint, flex: '0 0 auto', lineHeight: '23px', minWidth: 16 },
+      docBullet: { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '3px 0' },
+      bullet: { color: C.dim, flex: '0 0 14px', textAlign: 'center', lineHeight: '23px' },
+      bulletNumber: { color: C.dim, flex: '0 0 24px', textAlign: 'right', lineHeight: '23px', fontVariantNumeric: 'tabular-nums' },
       docBulletText: { flex: 1, minWidth: 0 },
       code: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, background: C.layer1, borderRadius: 4, padding: '1px 4px', wordBreak: 'break-all' },
     }
