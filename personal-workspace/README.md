@@ -56,7 +56,9 @@ personal-workspace/
 - 周期口径：日 = 当地 00:00–24:00；周 = 周一到周日；月 = 自然月。窗口按 Asia/Shanghai 算。
 - 判定：只有 `turn/end.reason.kind === completed` 才算完成；工具报错带工具名与来源；产物只认 `write`/`edit` 的路径和 `present` 的文件。
 - 注入过滤：`<goal_round>`（自动续跑）、运行时上下文快照、时间采样、审批策略变更这类注入消息不算用户请求；没有真实请求的轮次并到上一轮，避免同一段 Objective 重复十几遍。
-- 正文：日报把会话压成摘要后交给当前默认模型（`ctx.llm.stream`）写成 `今天做了什么 / 进行中 / 问题与不足 / 建议`；周报、月报只读已生成的日报：周报输出 `本周重点 / 进展与产出 / 下周计划`（产出只留核心一两项，不写风险），月报输出 `本月重点 / 进展与产出 / 下月计划 / 风险与待确认`。模型不可用或输出被截断时自动重试，仍失败退回确定性汇总并记 `meta.model.fallback`。
+- 正文：日报把会话压成摘要后交给当前默认模型（`ctx.llm.stream`）。工作日报输出 `今天做了什么 / 未完成事项 / 问题与建议`；工作周报、月报输出 `本周或本月重点 / 进展与产出 / 下周或下月计划 / 问题与建议`。学习日报输出 `今天学了什么 / 理解与产出 / 还没弄懂 / 建议`；学习周报、月报输出 `本周或本月学习重点 / 掌握情况 / 待巩固 / 下周或下月计划 / 建议`。周报、月报只读已生成的日报。模型不可用或输出被截断时自动重试，仍失败退回确定性汇总并记 `meta.model.fallback`。
+- 协作复盘：工作、学习的日/周/月报告共用五个维度：目标与边界、上下文提供、任务组织、过程纠偏、结果验收。最后的“问题与建议”或“建议”只选有依据的 1–3 条，每条用“维度：具体问题”作标题，依次写记录依据、问题与影响、下次动作、如何验证；证据不足时明确无法判断，不要求填满维度或推荐工具。正常探索、工具故障和 Agent 未遵守指令不直接归咎于用户；知识卡点保留在学习内容章节。日报只谈当天事件，周月报保留来源日期，跨天实际记录才支持习惯或趋势判断，旧建议不代表已经执行或改善。摘要缺失不代表行为未发生，模型不可用时的确定性汇总不生成协作评价。规范用于新生成的报告，历史报告需手动重新生成才会更新。
+- 表达：六类报告共用 `REPORT_WRITING_RULES`，先写结果和状态，再补必要依据。使用完整短句、具体对象和常用词，先解释功能或知识，再按需写文件名；保留“尚未验证”等限制。字数是目标，不为压缩省略必要事实。规则参考 Daimonia 的 [STC 通用规则](https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese/blob/main/rules/for-all.md)、[文档规则](https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese/blob/main/rules/for-document.md)与[改写规则](https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese/blob/main/rules/rewrite.md)，按报告场景改编（读取日期：2026-11-02；原规则许可：[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。保留报告原有章节和复盘字段，不采用聊天回执格式；规则随插件提供，生成报告时不联网读取 STC，也不安装额外依赖。
 - 版本保护：手改过 `draft.md` 再生成会另存 `draft-N.md`；定稿写 `final.md`，之后重新生成不覆盖它。
 - 定时：工作与学习各自的日报、周报、月报均使用独立的五段式 cron 与开关，按上海时间执行，并按任务分别去重。旧日报配置保留，新增任务默认关闭；默认周报在周一凌晨汇总上一周，月报在月初凌晨汇总上个月。配置存在插件 `.report/config.json`，旧 `schedule` 字段兼容映射到 `schedules.work.daily`。
 - 接口：`GET /report/status?period=&key=`、`POST /report/generate|save|finalize|config`。
