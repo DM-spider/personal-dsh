@@ -689,7 +689,8 @@ async function collectSessions(ctx, cfg, range, scope) {
         const out = await collectArchiveRange(source.path, range.start, range.end)
         report.devices.push(...out.devices)
         for (const device of out.devices) {
-          if (device.errors?.length || Date.now() - device.scannedThrough > 2 * 3_600_000) report.errors.push({ source: 'sync', message: device.deviceId + ' 采集记录较旧或存在失败，可能有未上传消息' })
+          // 设备状态每小时发布一次；超过一天没更新才当作可能落后，避免合盖一晚就报警。
+          if (device.errors?.length || Date.now() - device.scannedThrough > 24 * 3_600_000) report.errors.push({ source: 'sync', message: device.deviceId + ' 采集记录超过 24 小时未更新或存在失败，可能有未上传消息' })
         }
         report.unreadable.push(...out.errors.map(item => ({ source: 'sync', ...item })))
         report.files.sync = (report.files.sync || 0) + out.sessions.length
@@ -1691,8 +1692,17 @@ async function tick(rt) {
     const state = await loadJson(stateFile(), {})
     await runDueTasks(cfg.schedules, state, Date.now(), {
       hasReport: async ({ scope, period, key }) => {
-        const drafts = cfg.outputs.length ? await listDrafts(reportDir(cfg.outputs[0], scope, period, key)) : []
-        return drafts.some(item => item.name === 'draft.md' || item.name === 'final.md')
+        const dir = cfg.outputs.length ? reportDir(cfg.outputs[0], scope, period, key) : null
+        if (!dir) return false
+        const drafts = await listDrafts(dir)
+        // 定稿了就不再自动改。
+        if (drafts.some(item => item.name === 'final.md')) return true
+        if (!drafts.some(item => item.name === 'draft.md')) return false
+        const meta = await loadJson(join(dir, 'meta.json'), {})
+        const text = await readFile(join(dir, 'draft.md'), 'utf8').catch(() => null)
+        // 草稿被人改过才跳过；没人动过就让定时任务刷新成最新一天的内容。
+        if (!meta.draftSha256 || text === null) return true
+        return sha256(text) !== meta.draftSha256
       },
       generate: ({ scope, period, key }) => generate(rt, cfg, scope, period, key, 'schedule'),
       persist: (nextState) => saveJson(stateFile(), nextState),

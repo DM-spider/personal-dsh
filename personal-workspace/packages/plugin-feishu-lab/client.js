@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useState } = React
+    const { useCallback, useEffect, useRef, useState } = React
 
     const PANEL_KEY = 'feishu-lab'
     const ACCOUNTS_URL = '/feishu-lab/feishu/accounts'
@@ -350,6 +350,50 @@ window.__ModuleLoader__.load({
       const [openKey, setOpenKey] = useState(null)
       const [data, setData] = useState({})
       const [notice, setNotice] = useState('')
+      const [left, setLeft] = useState(200)
+      const barRef = useRef(null)
+
+      // 顶栏左侧是宿主的菜单（应用/编辑），侧边栏收起时它会左移；
+      // 这里实时量一下菜单右边缘，换算到浮层自己的坐标系，避免压住它。
+      useEffect(() => {
+        const collect = (root, out) => {
+          for (const node of root.querySelectorAll('*')) {
+            out.push(node)
+            if (node.shadowRoot) collect(node.shadowRoot, out)
+          }
+        }
+        const measure = () => {
+          const bar = barRef.current
+          if (!bar) return
+          const nodes = []
+          collect(document.body, nodes)
+          let right = 0
+          for (const node of nodes) {
+            const text = (node.textContent || '').replace(/\s+/g, '')
+            if (text !== '应用' && text !== '编辑') continue
+            const rect = node.getBoundingClientRect()
+            if (!rect.width || rect.height > 80 || rect.top < -2 || rect.top > 90) continue
+            right = Math.max(right, rect.right)
+          }
+          if (!right) return
+          const rect = bar.getBoundingClientRect()
+          const styleLeft = parseFloat(window.getComputedStyle(bar).left) || 0
+          const offset = rect.left - styleLeft
+          setLeft(Math.max(200, Math.round(right - offset + 12)))
+        }
+        const timer = window.setTimeout(measure, 80)
+        const onPointer = () => window.setTimeout(measure, 200)
+        window.addEventListener('resize', measure)
+        document.addEventListener('click', onPointer, true)
+        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+        if (observer) observer.observe(document.body)
+        return () => {
+          window.clearTimeout(timer)
+          window.removeEventListener('resize', measure)
+          document.removeEventListener('click', onPointer, true)
+          if (observer) observer.disconnect()
+        }
+      }, [])
 
       useEffect(() => {
         const pull = () => setCache(readCache())
@@ -489,7 +533,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: T.bar, className: 'pw-topbar', 'data-pw-topbar': '1' },
+        { style: { ...T.bar, left }, className: 'pw-topbar', 'data-pw-topbar': '1', ref: barRef },
         h('style', {
           dangerouslySetInnerHTML: {
             // 标题栏是窗口拖动区；这条规则让整条顶栏退出拖动，否则点击会被当成拖窗口吞掉。
