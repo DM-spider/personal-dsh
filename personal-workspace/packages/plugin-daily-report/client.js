@@ -120,6 +120,8 @@ window.__ModuleLoader__.load({
       const [newSource, setNewSource] = useState('')
       const [newOutput, setNewOutput] = useState('')
       const [newProject, setNewProject] = useState('')
+      const [newProjectName, setNewProjectName] = useState('')
+      const [newProjectKeywords, setNewProjectKeywords] = useState('')
       const [cronDraft, setCronDraft] = useState(null)
       const alive = useRef(true)
       const requested = useRef({ scope: 'work', period: 'daily', key: null })
@@ -265,7 +267,7 @@ window.__ModuleLoader__.load({
         }
       }, [load, loading, say])
 
-      const config = sharedConfig || { sources: [], outputs: [], projects: [], schedule: { enabled: false, cron: '30 19 * * *' } }
+      const config = sharedConfig || { sources: [], outputs: [], projects: [], reportProjects: [], schedule: { enabled: false, cron: '30 19 * * *' } }
       const task = config.schedules?.[scope]?.[period] || (scope === 'work' && period === 'daily' ? config.schedule : null) || { enabled: false, cron: DEFAULT_CRONS[period] }
       const schedule = { ...task, nextRunAt: status?.scope === scope && status?.period === period ? status.config.schedule.nextRunAt : null }
       const cronSelection = scope + ':' + period
@@ -277,6 +279,7 @@ window.__ModuleLoader__.load({
       const sources = config.sources || []
       const outputs = config.outputs || []
       const projects = config.projects || []
+      const reportProjects = config.reportProjects || []
       const scopeLabel = scope === 'study' ? '学习' : '工作'
       const scopedProjects = projects.filter((item) => item.scope === scope)
 
@@ -350,6 +353,45 @@ window.__ModuleLoader__.load({
         patchConfig({ projects: list }, '已移除项目')
       }, [patchConfig, projects])
 
+      const saveReportProjects = useCallback((list, message) => {
+        patchConfig({ reportProjects: list }, message)
+      }, [patchConfig])
+
+      const addReportProject = useCallback(() => {
+        const name = newProjectName.trim()
+        if (!name) return
+        if (reportProjects.some((item) => item.name === name)) {
+          say('warn', '已有同名项目：' + name)
+          return
+        }
+        const list = reportProjects.map((item) => ({ name: item.name, keywords: item.keywords }))
+        list.push({ name, keywords: newProjectKeywords })
+        saveReportProjects(list, '已添加汇报项目：' + name)
+        setNewProjectName('')
+        setNewProjectKeywords('')
+      }, [newProjectKeywords, newProjectName, reportProjects, saveReportProjects, say])
+
+      const renameReportProject = useCallback((target, name, keywords) => {
+        const nextName = String(name || '').trim()
+        const nextKeys = String(keywords || '').trim()
+        if (!nextName) {
+          say('warn', '项目名称不能为空')
+          return
+        }
+        if (nextName === target.name && nextKeys === (target.keywords || []).join('、')) return
+        if (reportProjects.some((item) => item.id !== target.id && item.name === nextName)) {
+          say('warn', '已有同名项目：' + nextName)
+          return
+        }
+        const list = reportProjects.map((item) => item.id === target.id ? { name: nextName, keywords: nextKeys } : { name: item.name, keywords: item.keywords })
+        saveReportProjects(list, '已更新汇报项目：' + nextName)
+      }, [reportProjects, saveReportProjects, say])
+
+      const removeReportProject = useCallback((target) => {
+        const list = reportProjects.filter((item) => item.id !== target.id).map((item) => ({ name: item.name, keywords: item.keywords }))
+        saveReportProjects(list, '已移除汇报项目：' + target.name)
+      }, [reportProjects, saveReportProjects])
+
       const meta = (status && status.meta) || null
       const stats = (meta && meta.stats) || null
       const counts = (meta && meta.counts) || null
@@ -377,6 +419,7 @@ window.__ModuleLoader__.load({
               '.pw-rep-nav{border:none;background:transparent;color:' + C.dim + ';width:28px;height:34px;line-height:1;font-size:14px;cursor:pointer;padding:0;border-radius:6px;font-family:inherit}',
               '.pw-rep-nav:hover{background:' + C.layer2 + ';color:' + C.text + '}',
               '.pw-rep-nav[disabled]{color:' + C.borderStrong + ';cursor:default;background:transparent}',
+              '.pw-rep-rp input:focus{border-color:' + C.borderStrong + ';background:' + C.base + ';color:' + C.text + ';outline:none}',
         ].join('\n')),
         h(
           'div',
@@ -492,6 +535,63 @@ window.__ModuleLoader__.load({
               ),
             }),
 
+            scope === 'work' ? h(Section, {
+              title: '汇报项目',
+              desc: '周报、月报按这些名称归并；关键词用来判断归属，可留空',
+              body: h(
+                'div',
+                null,
+                reportProjects.length > 0
+                  ? h('div', { style: S.rpList }, reportProjects.map((item) =>
+                      h('div', { key: item.id, style: S.rpRow, className: 'pw-rep-rp' },
+                        h('input', {
+                          type: 'text',
+                          style: S.rpName,
+                          defaultValue: item.name,
+                          disabled: blocked,
+                          'aria-label': '项目名称',
+                          onBlur: (event) => renameReportProject(item, event.target.value, (item.keywords || []).join('、')),
+                          onKeyDown: (event) => { if (event.key === 'Enter') event.currentTarget.blur() },
+                        }),
+                        h('input', {
+                          type: 'text',
+                          style: S.rpKeys,
+                          defaultValue: (item.keywords || []).join('、'),
+                          placeholder: '关键词，用顿号分隔',
+                          disabled: blocked,
+                          'aria-label': '项目关键词',
+                          onBlur: (event) => renameReportProject(item, item.name, event.target.value),
+                          onKeyDown: (event) => { if (event.key === 'Enter') event.currentTarget.blur() },
+                        }),
+                        h('button', { type: 'button', style: S.fieldAction, disabled: blocked, onClick: () => removeReportProject(item) }, '移除'),
+                      ),
+                    ))
+                  : h('div', { style: S.rpEmpty }, '尚未设置，周报会按日报里出现的项目名归并'),
+                h('div', { style: S.rpAdd },
+                  h('input', {
+                    type: 'text',
+                    style: S.rpName,
+                    value: newProjectName,
+                    placeholder: '项目名称，例如 漏损智能体',
+                    disabled: blocked,
+                    'aria-label': '新项目名称',
+                    onChange: (event) => setNewProjectName(event.target.value),
+                  }),
+                  h('input', {
+                    type: 'text',
+                    style: S.rpKeys,
+                    value: newProjectKeywords,
+                    placeholder: '关键词，用顿号分隔（可留空）',
+                    disabled: blocked,
+                    'aria-label': '新项目关键词',
+                    onChange: (event) => setNewProjectKeywords(event.target.value),
+                    onKeyDown: (event) => { if (event.key === 'Enter') addReportProject() },
+                  }),
+                  h('button', { type: 'button', style: S.ghost, disabled: blocked || !newProjectName.trim(), onClick: addReportProject }, '添加'),
+                ),
+              ),
+            }) : null,
+
             h('details', { style: S.settings },
               h('summary', { style: S.settingsSummary }, '来源与存储设置'),
               h(Section, {
@@ -567,6 +667,12 @@ window.__ModuleLoader__.load({
       dateText: { fontSize: 14, fontWeight: 500, color: C.text, letterSpacing: '-0.01em' },
       weekday: { fontSize: 12, color: C.dim },
       fileRow: { display: 'flex', alignItems: 'center', gap: '4px 16px', flexWrap: 'wrap' },
+      rpList: { display: 'grid', gap: 8 },
+      rpRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr) 56px', gap: 8, alignItems: 'center' },
+      rpName: { border: '1px solid transparent', background: C.layer1, color: C.text, borderRadius: 8, padding: '0 12px', height: 36, fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box', minWidth: 0 },
+      rpKeys: { border: '1px solid transparent', background: C.layer1, color: C.dim, borderRadius: 8, padding: '0 12px', height: 36, fontSize: 12, fontFamily: 'inherit', boxSizing: 'border-box', minWidth: 0 },
+      rpAdd: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr) 72px', gap: 8, alignItems: 'center', marginTop: 12 },
+      rpEmpty: { fontSize: 12, color: C.dim, lineHeight: 1.8, marginBottom: 4 },
       fileActions: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, flex: '0 0 auto' },
       filePath: { flex: '1 1 320px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
       preview: { maxHeight: 560, overflow: 'auto', borderRadius: 10, background: C.layer1, padding: 20 },

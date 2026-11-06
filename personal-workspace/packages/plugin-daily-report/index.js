@@ -28,7 +28,9 @@ import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.2.1'
+const VERSION = '0.3.0'
+// 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
+const REPORT_REASONING_EFFORT = 'low'
 const TZ = 'Asia/Shanghai'
 const DAY = 86_400_000
 const MAX_TURNS_PER_SESSION = 400
@@ -368,12 +370,39 @@ function normalizeProjects(list) {
   return projects
 }
 
+/** 汇报项目：周报、月报按这些业务名称归并，关键词只用于判断归属。 */
+function normalizeReportProjects(list) {
+  const seen = new Set()
+  const projects = []
+  for (const item of Array.isArray(list) ? list : []) {
+    const raw = typeof item === 'string' ? { name: item } : item || {}
+    const name = String(raw.name || '').trim().slice(0, 40)
+    if (!name || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    const source = Array.isArray(raw.keywords) ? raw.keywords : String(raw.keywords || '').split(/[,，、;；\n]+/)
+    const keywords = []
+    for (const value of source) {
+      const keyword = String(value || '').trim().slice(0, 20)
+      if (keyword && !keywords.includes(keyword)) keywords.push(keyword)
+      if (keywords.length >= 12) break
+    }
+    projects.push({
+      id: 'rp-' + createHash('sha1').update(name.toLowerCase()).digest('hex').slice(0, 8),
+      name,
+      keywords,
+    })
+    if (projects.length >= 12) break
+  }
+  return projects
+}
+
 function defaultConfig(rt) {
   return {
     version: 6,
     sources: defaultSources(),
     outputs: [resolve(rt.root)],
     projects: [],
+    reportProjects: [],
     schedule: { enabled: false, cron: DEFAULT_CRONS.daily },
     schedules: normalizeSchedules(),
     migrated: false,
@@ -390,6 +419,7 @@ async function loadConfig(rt) {
     sources: normalizeSources(Array.isArray(raw.sources) ? raw.sources : defaultSources()),
     outputs: normalizeOutputs(raw.outputs, rt.root),
     projects: normalizeProjects(Array.isArray(raw.projects) ? raw.projects : []),
+    reportProjects: normalizeReportProjects(raw.reportProjects),
     schedules,
     schedule: schedules.work.daily,
     migrated: Boolean(raw.migrated),
@@ -415,6 +445,7 @@ async function writeConfig(rt, patch) {
     sources: cfg.sources,
     outputs: cfg.outputs,
     projects: cfg.projects,
+    reportProjects: cfg.reportProjects,
     schedule: cfg.schedule,
     schedules: cfg.schedules,
     migrated: cfg.migrated,
@@ -433,6 +464,7 @@ async function writeConfig(rt, patch) {
   }
   if (patch && Array.isArray(patch.outputs)) next.outputs = normalizeOutputs(patch.outputs, rt.root)
   if (patch && Array.isArray(patch.projects)) next.projects = normalizeProjects(patch.projects)
+  if (patch && Array.isArray(patch.reportProjects)) next.reportProjects = normalizeReportProjects(patch.reportProjects)
   if (patch && patch.schedule && typeof patch.schedule === 'object') {
     const scope = patch.schedule.scope === undefined ? 'work' : patch.schedule.scope
     const period = patch.schedule.period === undefined ? 'daily' : patch.schedule.period
@@ -990,6 +1022,7 @@ async function readStatus(rt, cfg, scope, period, key, file) {
       sources,
       outputs,
       projects: cfg.projects.map((item) => ({ id: item.id, name: item.name, path: item.path, scope: item.scope, readable: existsSync(item.path) })),
+      reportProjects: cfg.reportProjects,
       schedules: cfg.schedules,
       schedule: {
         ...cfg.schedules[scope][period],
@@ -1087,6 +1120,7 @@ const AGENT_REVIEW_RULES = [
   '6. 建议必须回应同条问题，不新增无关学习方向，不与计划重复。仅在确实解决该问题时推荐工具或 skills，不要求覆盖推荐类别；已安装状态只能依据输入清单，未知须写“安装状态未确认”，不编造名称和能力。',
   '7. 日报只描述当天具体事件，不据一次现象判断长期习惯；周报、月报按维度合并事件，只有不同日期的实际记录支持时才称重复问题或趋势。旧建议的重复出现不是问题再次发生的证据；是否执行、是否改善、是否解决均须后续记录支持，否则写尚无法确认。',
   '8. 学习报告也使用同一复盘规范；知识未掌握本身不是 Agent 使用不当。学习动作仅在能改善有证据的协作问题时进入最后的建议。复盘格式优先于其他简写要求，篇幅尽量控制在目标字数内，必要事实必须说完整。',
+  '9. 记录里没有出现的动作不等于用户漏做。没有渲染检查记录、没有跑测试记录这类“缺失”，只能说明记录里没有，不能当成用户的问题写出来；只有记录中明确出现失误、返工，或用户自己说过漏做，才能作为协作问题。',
 ].join('\n')
 
 const DAILY_SYSTEM = [
@@ -1102,58 +1136,90 @@ const DAILY_SYSTEM = [
   '## 未完成事项',
   '## 问题与建议',
   '6. “今天做了什么”按任务合并，每项写清采取的行动和已经确认的结果或产出，不在不同小节重复；按实际任务数量写，不凑条数。多个任务用 ### 任务名称 分组，每项 1–3 条。',
-  '7. “未完成事项”只写仍在推进或被阻塞的工作，说明当前状态和下一步需要完成或确认的动作；不把待验证写成已完成。',
+  '7. “未完成事项”只写仍在推进或被阻塞的工作，说明当前状态、卡在哪里和下一步需要完成或确认的动作；记录里看不出为什么停下时写“原因未记录”，供周报追问；不把待验证写成已完成。',
   '8. 最后的“问题与建议”严格按 Agent 协作复盘统一规范检查五个维度，只选当天有依据的问题，逐条写清记录依据、问题与影响、下次动作和如何验证。',
   '9. 建议不能冒充已发生的事实或已确定的计划，不凭空判断用户能力，不写泛泛的提高效率或加强学习；证据不足时写“记录不足以判断 Agent 使用中的具体问题”。工具和 skills 推荐遵守统一复盘规范。',
   '10. 全文以 900 字以内为目标，必要的事实、条件与复盘内容必须说完整。只用二级章节标题、三级任务标题和简短无序列表，章节之间空一行，不用表格或装饰符号。不要写一级标题，不要加总结段。',
+  '11. 任务标题先写项目或对象，再写动作，例如“漏损智能体：修正行覆盖判定”；项目名用记录里出现的业务名称，不要用英文目录名或内部代号当标题。',
+  '12. P0、P1、批次号、函数名、配置项这类内部说法，第一次出现时用一句中文说明含义；标题里不放代号。',
+  '13. 只把记录里确实发生的失误、返工或失败当作问题；记录里没出现的检查（例如没有渲染检查记录）不等于用户漏做，除非用户自己说过，不要写成问题。',
 ].join('\n')
 
 const WEEKLY_SYSTEM = [
-  '你是一名严谨的工作助理。用户会给你这一周每天的工作日报，请汇总成一份周报，让没参与的人看明白这周做了什么、结果如何、下周接什么。',
+  '你是一名严谨的工作助理。用户会给你这一周每天的日报，请汇总成一份可以直接交给上级看的工作周报。日报是给自己看的记录，周报是给领导看的汇报：领导只关心这周做成了什么、项目到了什么程度、还剩什么风险和下周接什么，不关心中间怎么排障，也不认内部代号。',
   '',
   '要求：',
-  '1. 按事情组织，不按天罗列；同一件事跨天合并，写清进展和最终结果。',
-  '2. 每件事单独起一个三级标题，进展和产出各占一行，不要挤成一段。',
-  '3. 产出只写最关键的 1–2 项，先说功能变化或关键结论，再按需附文件名或数字；不要罗列全部文件，确实没有产出就写“无交付物”。',
-  '4. “下周计划”只能来自日报里没做完、或明确还要继续验证的事；没有依据就写“暂无明确计划”，不要发明新方向。',
-  '5. 只写日报里有依据的内容，不推测、不编造。',
-  '6. 结构固定如下，层级不要打乱，每段之间空一行：',
+  '1. 按项目组织，不按天、不按任务罗列。同一个项目跨天、跨事项的内容合并成一节，只写这一周该项目的结果、状态和产出。',
+  '2. 每个项目一个三级标题。项目名只能用输入里“汇报项目”给出的名称，或日报中明确写出的项目名。归不进任何已列项目的琐事放“其他事项”；重要但判断不出归属的事放“待确认与疑问”并说明原因，不要硬套一个项目名。',
+  '3. 选重点和排序都看投入：数每个项目在本周日报里出现的天数，天数多的排前面；天数相同再看结果的分量。只花半小时左右的配置、迁移、拷贝、重跑这类过程性操作，合并进对应项目的一句“本周完成”，不单独成节，也不进本周重点。',
+  '4. 内部代号必须让外行看懂。P0、P1、P2、P3、批次号、函数名、配置项、秒数不直接当标题或结论；确实要保留时先写中文含义，再用括号补代号，例如“判定放宽与人工标注（原 P0、P1）”。解释不清的代号不写。',
+  '5. 进度不用“3/6”“2/4”这类内部计数，改写“已完成”“部分完成，还剩几项待确认”“未开始”，并说清剩下的是什么、卡在谁那里。',
+  '6. “本周重点”3–5 条，每条一句话、一个结果、带项目名，第 1 条必须是本周投入最大的核心项目。不要用“并”把几件事串成一条；配置、迁入、拷贝、重跑这类过程性内容不进重点，即使已经做完。没做的检查、没验证的效果、待取的编号、待填的材料不放进重点，也不要把“尚未做视觉检查”这类自曝式说明写进正文；这类内容统一放进“待确认与疑问”。记录无法确认的判断，一律不进正文。',
+  '7. 产出写本期新增或交付的那部分，不写总量。例如写“新增 3 页售前方案内容”，不写“24 页 PPT”；发布了看板、更新了文档、新增了页面或脚本都算产出，不要用“无交付物”省事；只写最关键的 1–2 项，确实没有才写“无交付物”。',
+  '8. 核心项目没做完时，必须写清当前状态和剩余部分。日报里没有说明为什么停下的，在“待确认与疑问”里直接问原因，不要让“未验证”三个字把问题带过。',
+  '9. “下周计划”2–4 条，按项目写，每条写清做什么、为什么现在做、依赖谁或什么。只写本周确实在推进、用户没有表示放弃的事；本周没结束的核心项目必须出现；用户已表示不打算做的不要写。只是把已经能跑通的东西再验证一遍、或看不出为什么必须做的核对与重跑，不要写进计划。要等外部确认的写成“待……确认后再……”。计划里写过的事，不要再到“待确认与疑问”里重复问一遍。',
+  '10. “待确认与疑问”是留给用户自己的疑问区，不重复“当前状态”，也不重复“下周计划”。只放还没决定要不要做的事：为什么停在这里、这个结论算不算完成、下一步继续还是收尾。每条先用一句疑问句点明要确认什么，再补依据哪天的记录；数据缺口（缺哪几天日报、来源可能不全）也写在这里。没有真疑问就写“无”，不要为了凑条数把计划改写成问句。',
+  '11. 只写日报里有依据的内容，不推测、不编造；数字按第 5 条改写，其他事实照实。',
+  '12. 结构固定如下，层级不要打乱，每段之间空一行：',
   '## 本周重点',
-  '（3–5 条无序列表，每条一句话）',
-  '## 进展与产出',
-  '### 事项名称',
-  '- 进展：……',
-  '- 产出：……（只写核心的一两项）',
-  '（每件事一节，按重要度排序）',
+  '（3–5 条无序列表，每条一句，带项目名）',
+  '## 项目进展',
+  '### 1. 项目名：一句话结果',
+  '- 本周完成：……',
+  '- 当前状态：……（已完成 / 部分完成，还剩什么 / 未开始）',
+  '- 产出：……',
+  '（标题里的结果要具体，写清这周到底成了什么，不能只写“本周结果”；每个项目一节，按天数从多到少排序）',
+  '### 2. 其他事项',
+  '- ……（顺手完成的小事，一两行；没有就不写这一节）',
   '## 下周计划',
-  '（无序列表，2–4 条）',
+  '（无序列表，2–4 条，每条带项目名）',
+  '## 待确认与疑问',
+  '（无序列表，0–4 条，没有写“无”）',
   '## 问题与建议',
   '（复盘本周使用 Agent 的问题与改进方法）',
-  '7. “问题与建议”放在最后，严格按 Agent 协作复盘统一规范汇总有记录的协作问题，保留来源日期，不从日报中的旧建议推断已执行或已改善。',
-  '8. 本周重点只概括结果，进展与产出补充必要证据，避免重复叙述。列表数量按材料多少调整，不凑条数。全文以 900 字以内为目标，必要信息必须说完整。不要写一级标题，不要加总结段，不用表格或装饰符号。',
+  '13. 写法示例（只示意，不要当成本周事实）：',
+  '- 不合格：完成 P0 标注和 P1 回放器，P2、P3 未开始。',
+  '- 合格：漏损智能体：人工判定后的归因标注已能即时生效，历史结果可以回放核对；后两期（判定规则第二版与切换）尚未开始。',
+  '- 不合格：产出：无交付物。',
+  '- 合格：产出：已发布的看板分享链接，以及嵌入操作与交付物清单。',
+  '14. “问题与建议”放在最后，严格按 Agent 协作复盘统一规范汇总有记录的协作问题，保留来源日期，不从日报中的旧建议推断已执行或已改善。',
+  '15. 列表数量按材料多少调整，不凑条数。全文以 1100 字以内为目标，必要信息必须说完整。不要写一级标题，不要加总结段，不用表格或装饰符号。',
 ].join('\n')
 
 const MONTHLY_SYSTEM = [
-  '你是一名严谨的工作助理。用户会给你这个月每天的日报，请汇总成一份月报，让人一眼看出这个月做成了什么、下个月接什么。',
+  '你是一名严谨的工作助理。用户会给你这个月每天的日报，请汇总成一份可以直接交给上级看的月报。领导只关心这个月做成了什么、项目到了什么程度、还剩什么风险和下个月接什么。',
   '',
   '要求：',
-  '1. 按事情组织，不按天罗列；同一件事跨周合并，写清最终结果。',
-  '2. 每件事单独起一个三级标题，进展和产出各占一行，不要挤成一段；没有产出写“无交付物”。',
-  '3. “下月计划”只能来自日报里没做完的事；没有依据写“暂无明确计划”，不要发明新方向。',
-  '4. 只写有依据的内容，不推测、不编造；数字和文件名照实。',
-  '5. 结构固定如下，层级不要打乱，每段之间空一行：',
+  '1. 按项目组织，不按天、不按周罗列。同一项目跨周合并，写最终结果和当前状态。',
+  '2. 每个项目一个三级标题。项目名只能用输入里“汇报项目”给出的名称，或日报中明确写出的项目名；归不进任何项目的琐事放“其他事项”，重要但归属不明的放“待确认与疑问”。',
+  '3. 项目按重要度排序：投入最大、对交付影响最大的在前；只花半小时左右的过程性操作合并进对应项目的一句，不单独成节。',
+  '4. 内部代号必须让外行看懂。P0、P1、批次号、函数名、配置项先写中文含义，再用括号补代号；解释不清的不写。',
+  '5. 进度不用“3/6”这类内部计数，写“已完成”“部分完成，还剩几项”“未开始”，并说清剩下什么、卡在谁那里。',
+  '6. “本月重点”只写已完成或已验证的、对领导有意义的结果，每条带项目名，一条只写一个结果；配置、迁入、拷贝这类过程性内容不进重点。没做的检查、没验证的效果、待取的编号、待填的材料不放进重点，也不写成自曝式的自我检查，统一进“待确认与疑问”。记录无法确认的判断不进正文。',
+  '7. 产出写本月新增或交付的部分，不写总量；只写最关键的 1–2 项，没有写“无交付物”。',
+  '8. 核心项目没做完时，必须写清当前状态和剩余部分；日报没说明原因的，在“待确认与疑问”里直接问原因。',
+  '9. “下月计划”按项目写，2–4 条，每条写清做什么、为什么、依赖谁或什么；没结束的核心项目必须出现；已表示不做的不要写，只是核对或重跑、看不出必要性的放到“待确认与疑问”。',
+  '10. “待确认与疑问”是留给用户自己的疑问区，不重复项目进展里的当前状态；每条先用疑问句点明要确认什么，再补依据哪天的记录，数据缺口也写在这里。没有真疑问写“无”。',
+  '11. 只写有依据的内容，不推测、不编造。',
+  '12. 结构固定如下，层级不要打乱，每段之间空一行：',
   '## 本月重点',
-  '（3–5 条无序列表）',
-  '## 进展与产出',
-  '### 事项名称',
-  '- 进展：……',
+  '（3–5 条无序列表，每条一句，带项目名）',
+  '## 项目进展',
+  '### 1. 项目名：一句话结果',
+  '- 本月完成：……',
+  '- 当前状态：……',
   '- 产出：……',
+  '（标题里的结果要具体，不能只写“本月结果”；每个项目一节，按投入从大到小排序）',
+  '### 2. 其他事项',
+  '- ……（没有就不写这一节）',
   '## 下月计划',
-  '（无序列表）',
+  '（无序列表，2–4 条）',
+  '## 待确认与疑问',
+  '（无序列表，0–4 条，没有写“无”）',
   '## 问题与建议',
   '（复盘本月使用 Agent 的问题与改进方法）',
-  '6. 最后一节严格按 Agent 协作复盘统一规范汇总有记录的协作问题，优先选择跨天重复或影响明显的事项，保留来源日期；改善与解决状态须有后续记录支持。项目风险与待确认事项写进对应事项或下月计划，不混入协作反馈。',
-  '7. 重点概括结果，进展与产出补充证据，不重复凑数。全文以 1000 字以内为目标，必要信息必须说完整。章节之间空一行，只用二三级标题和简短列表，不用表格或装饰符号。不要写一级标题，不要加总结段。',
+  '13. 最后一节严格按 Agent 协作复盘统一规范汇总有记录的协作问题，优先选择跨天重复或影响明显的事项，保留来源日期；改善与解决状态须有后续记录支持。',
+  '14. 列表数量按材料多少调整，不凑条数。全文以 1200 字以内为目标，必要信息必须说完整。不要写一级标题，不要加总结段，不用表格或装饰符号。',
 ].join('\n')
 
 const STUDY_DAILY_SYSTEM = [
@@ -1222,6 +1288,17 @@ const STUDY_MONTHLY_SYSTEM = [
 ].join('\n')
 
 async function callModel(rt, system, user, maxTokens) {
+  try {
+    return await streamModel(rt, system, user, maxTokens, REPORT_REASONING_EFFORT)
+  } catch (error) {
+    const message = String((error && error.message) || '')
+    // 换模型或换提供商后档位名可能不被支持；退回不指定档位再试一次。
+    if (!REPORT_REASONING_EFFORT || !/effort|reasoning|unsupported/i.test(message)) throw error
+    return streamModel(rt, system, user, maxTokens, undefined)
+  }
+}
+
+async function streamModel(rt, system, user, maxTokens, reasoningEffort) {
   const ctx = rt.ctx
   const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined
   if (!llm || typeof llm.stream !== 'function') throw new Error('llm-unavailable')
@@ -1242,6 +1319,7 @@ async function callModel(rt, system, user, maxTokens) {
       system,
       messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
       temperature: 0.3,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       maxTokens,
       signal: controller.signal,
     })
@@ -1291,6 +1369,7 @@ async function listSkills(rt) {
 async function callModelWithRetry(rt, system, user, maxTokens) {
   let budget = maxTokens
   let last = null
+  let failure = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const out = await callModel(rt, system, user, budget)
@@ -1300,10 +1379,14 @@ async function callModelWithRetry(rt, system, user, maxTokens) {
     } catch (error) {
       const message = String((error && error.message) || '')
       if (!message.startsWith('llm-empty')) throw error
+      last = null
+      failure = error
       budget = Math.round(budget * 2)
     }
   }
-  return last
+  // 三次都是空回复时不能把 null 交给调用方，原样抛出最后一次的失败。
+  if (last) return last
+  throw failure || new Error('llm-empty')
 }
 
 /** 从一份日报里取某个小节，取不到返回空。 */
@@ -1405,7 +1488,7 @@ function cleanModelText(text) {
 
 /** 统一章节 项目编号与列表 保持代码块内的原始内容 */
 function normalizeMarkdown(text) {
-  const chapters = new Set(['今天做了什么', '未完成事项', '问题与建议', '进行中', '问题与不足', '问题与阻塞', '本周重点', '本月重点', '进展与产出', '下周计划', '下月计划', '风险与待确认', '今天学了什么', '理解与产出', '还没弄懂', '建议', '本周学习重点', '本月学习重点', '掌握情况', '待巩固'])
+  const chapters = new Set(['今天做了什么', '未完成事项', '问题与建议', '进行中', '问题与不足', '问题与阻塞', '本周重点', '本月重点', '进展与产出', '项目进展', '下周计划', '下月计划', '风险与待确认', '待确认与疑问', '今天学了什么', '理解与产出', '还没弄懂', '建议', '本周学习重点', '本月学习重点', '掌握情况', '待巩固'])
   const out = []
   let project = 0
   const orders = new Map()
@@ -1455,11 +1538,23 @@ function normalizeMarkdown(text) {
   return out.join('\n').trim()
 }
 
-function buildSpanInput(period, range, dailies, missing, cap) {
+function buildSpanInput(period, range, dailies, missing, cap, reportProjects) {
   const lines = []
   lines.push(`周期：${shortLabelOf(period, periodKey(period, range.start), range).text}`)
   lines.push(`已生成日报 ${dailies.length} 天：${dailies.map((item) => item.day.slice(5)).join('、') || '无'}`)
   if (missing.length > 0) lines.push(`缺 ${missing.length} 天日报：${missing.map((day) => day.slice(5)).join('、')}`)
+  const projects = Array.isArray(reportProjects) ? reportProjects : []
+  if (Array.isArray(reportProjects)) {
+    lines.push('')
+    if (projects.length > 0) {
+      lines.push('[汇报项目]（标题和归并只能用这些名称，关键词只用于判断归属）')
+      for (const item of projects) {
+        lines.push('- ' + item.name + (item.keywords.length > 0 ? '：' + item.keywords.join('、') : ''))
+      }
+    } else {
+      lines.push('[汇报项目]（未配置。按日报里明确出现的项目名归并，不要用目录名或内部代号；判断不出归属的写进“待确认与疑问”）')
+    }
+  }
   for (const item of dailies) {
     lines.push('', `=== ${item.day} ${weekdayOf(dayStart(item.day))} ===`)
     // 每节独立保留摘要 避免正文开头耗尽预算后丢掉末尾的问题与建议
@@ -1476,7 +1571,17 @@ function summarizeDailySections(text, cap) {
   const budget = Math.max(1, Math.floor((cap - sections.length + 1) / sections.length))
   return sections.map((section) => {
     const value = section.trim()
-    return value.length <= budget ? value : value.slice(0, budget - 1) + '…'
+    if (value.length <= budget) return value
+    // 章节超预算时按 ### 任务再分一次 保证周报能看到当天的全部任务标题
+    const head = /^##\s.*$/m.exec(value)?.[0] || ''
+    const rest = value.slice(head.length)
+    const parts = rest.split(/(?=^###\s)/m).filter((part) => part.trim())
+    if (parts.length <= 1) return value.slice(0, budget - 1) + '…'
+    const inner = Math.max(1, Math.floor((budget - head.length - parts.length) / parts.length))
+    return [head, ...parts.map((part) => {
+      const block = part.trim()
+      return block.length <= inner ? block : block.slice(0, inner - 1) + '…'
+    })].join('\n')
   }).join('\n')
 }
 
@@ -1514,8 +1619,8 @@ async function composeDaily(rt, scope, key, range, sessions, meta) {
   const parts = ['dsh', 'codex', 'claude', 'workbuddy'].filter((name) => counts[name]).map((name) => SOURCE_LABEL[name] + ' ' + counts[name] + ' 个会话')
   const stats = meta.stats || {}
   const projectText = Array.isArray(meta.projectScope) && meta.projectScope.length > 0
-    ? '（项目：' + meta.projectScope.join('、') + '）'
-    : '（未限定项目，全部会话）'
+    ? '（工作目录：' + [...new Set(meta.projectScope)].join('、') + '）'
+    : '（未限定目录，全部会话）'
   const excluded = meta.excludedSessions > 0 ? '；另有 ' + meta.excludedSessions + ' 个会话不在项目内，已排除' : ''
   const coverage = '依据 ' + (parts.join('、') || '无来源') + projectText + '，' + (stats.turns || 0) + ' 轮 / ' + (stats.toolCalls || 0) + ' 次工具调用' + excluded
   if (sessions.length === 0) {
@@ -1550,18 +1655,20 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
       ? '（缺 ' + missing.map((day) => day.slice(5)).join('、') + '）'
       : '（缺 ' + missing.length + ' 天）'
   const covered = '依据 ' + items.length + ' 天日报' + missingText
-  const cap = period === 'weekly' ? 1200 : 500
-  const input = buildSpanInput(period, range, items, missing, cap)
+  const cap = period === 'weekly' ? 1800 : 700
+  const input = buildSpanInput(period, range, items, missing, cap, scope === 'work' ? cfg.reportProjects : undefined)
   const system = (scope === 'study'
     ? (period === 'weekly' ? STUDY_WEEKLY_SYSTEM : STUDY_MONTHLY_SYSTEM)
     : (period === 'weekly' ? WEEKLY_SYSTEM : MONTHLY_SYSTEM)) + AGENT_REVIEW_RULES + REPORT_WRITING_RULES + REPORT_OUTLINE_RULES
 
   try {
-    const out = await callModelWithRetry(rt, system, input, period === 'weekly' ? 4000 : 5000)
+    const out = await callModelWithRetry(rt, system, input, period === 'weekly' ? 4800 : 5600)
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
     return { text: headerOf(scope, period, key, range, meta, covered + '；由 ' + out.model + ' 汇总') + normalizeMarkdown(cleanModelText(out.text)) + '\n' }
   } catch (error) {
-    meta.model = { fallback: true, error: String((error && error.message) || error).slice(0, 160) }
+    const message = String((error && error.message) || error)
+    const finish = error && error.finish ? ' finish=' + JSON.stringify(error.finish).slice(0, 160) : ''
+    meta.model = { fallback: true, error: (message + finish).slice(0, 240) }
     const lines = [headerOf(scope, period, key, range, meta, covered + '；模型不可用，按日报要点归档')]
     for (const item of items) {
       const body = extractSection(item.text, ['今天做了什么', '今天学了什么', '完成事项']) || stripDailyHeading(item.text).trim()
@@ -1615,7 +1722,7 @@ async function generate(rt, cfg, scope, period, key, trigger) {
     unreadable: collected.report.unreadable,
     sourceErrors: collected.report.errors,
     syncDevices: collected.report.devices || [],
-    projectScope: (cfg.projects || []).filter((item) => item.scope === scope).map((item) => item.name),
+    projectScope: [...new Set((cfg.projects || []).filter((item) => item.scope === scope).map((item) => item.name))],
     projects: collected.report.projects,
     excludedSessions: collected.report.excluded,
     stats,
@@ -1894,14 +2001,14 @@ export function apply(ctx, rawConfig) {
         try {
           if (req.method === 'GET') {
             const cfg = await loadConfig(rt)
-            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, schedule: cfg.schedule, schedules: cfg.schedules })
+            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, reportProjects: cfg.reportProjects, schedule: cfg.schedule, schedules: cfg.schedules })
           }
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const cfg = await updateConfig(rt, parsed)
           if (cfg && cfg.ok === false) return send(res, 400, cfg)
-          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, schedule: cfg.schedule, schedules: cfg.schedules })
+          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, reportProjects: cfg.reportProjects, schedule: cfg.schedule, schedules: cfg.schedules })
         } catch (error) {
           send(res, 500, { ok: false, error: String((error && error.message) || error) })
         }
