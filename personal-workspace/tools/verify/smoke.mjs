@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
- * 端到端冒烟测试：直接打四个插件的真实 HTTP 接口，断言返回形状。
+ * 端到端冒烟测试：直接打插件的真实 HTTP 接口，断言返回形状。
  *
  * 它不替代业务测试，作用是在每次改动或重启后快速回答一个问题：
- * "四个插件现在还活着、接口还认人吗？"
+ * "插件现在还活着、接口还认人吗？"
+ *
+ * 飞书工作台已卸载；源码保留，装回时才会跑飞书这一项。
  *
  * 用法：node smoke.mjs --base http://127.0.0.1:59916 [--data <数据根>] [--json]
  * 退出码：0 全通过；1 有失败项。
@@ -52,10 +54,14 @@ async function main() {
     process.exit(1)
   }
 
-  // 1) 飞书：状态接口必须返回运行/锁屏/窗口三个字段
+  // 1) 飞书：工作台已卸载时返回 404，记为跳过；装回时校验状态字段
   const feishu = await call('GET', '/feishu-lab/feishu/state')
-  record('飞书 · /state', feishu.status === 200 && feishu.json && typeof feishu.json.running === 'boolean',
-    feishu.status === 200 ? 'running=' + feishu.json.running + ' locked=' + feishu.json.locked : 'HTTP ' + feishu.status)
+  if (feishu.status === 404) {
+    record('飞书 · 未安装（跳过）', true, '404')
+  } else {
+    record('飞书 · /state', feishu.status === 200 && feishu.json && typeof feishu.json.running === 'boolean',
+      feishu.status === 200 ? 'running=' + feishu.json.running + ' locked=' + feishu.json.locked : 'HTTP ' + feishu.status)
+  }
 
   // 2) 归档：状态接口返回来源表
   const archive = await call('GET', '/archive/status')
