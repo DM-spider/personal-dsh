@@ -63,10 +63,11 @@ test('report chapters and projects have consistent hierarchy and restart project
   assert.equal(normalize(result), result, 'normalization must be stable when applied again')
 })
 
-test('nested result bullets keep their indentation and one result per line', () => {
-  const result = normalize('## 项目进展\n### 1. 漏损智能体\n- 本周完成：\n  - 结果对比支持灵活匹配\n  - 执行记录新增过程评测\n- 当前状态：部分完成\n- 产出：结果对比模块')
-  assert.match(result, /### 1\. 漏损智能体\n\n- 本周完成：\n {2}- 结果对比支持灵活匹配\n {2}- 执行记录新增过程评测\n- 当前状态：部分完成/)
-  assert.doesNotMatch(result, /结果对比支持灵活匹配.*执行记录新增过程评测/)
+test('span projects are unnumbered and concrete work is numbered', () => {
+  const result = normalize('## 项目进展\n### 1. 漏损智能体：售前方案新增3页，测评标注优化\n售前方案新增3页，测评标注优化及智能体逆向\n1. 售前方案新增3页：新增统一入口、夜间异常处置和分角色价值三页，原稿逐页比对一致。\n2. 漏损评测台优化：完成结果对比和过程评测改造。', false)
+  assert.match(result, /^## 项目进展\n\n### 漏损智能体：售前方案新增3页，测评标注优化\n\n售前方案新增3页，测评标注优化及智能体逆向\n\n1\. 售前方案新增3页：/)
+  assert.match(result, /\n2\. 漏损评测台优化：/)
+  assert.doesNotMatch(result, /### 1\./)
 })
 
 test('step numbering is sequential and a new chapter starts a new list', () => {
