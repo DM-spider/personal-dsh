@@ -28,7 +28,7 @@ import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.7.0'
+const VERSION = '0.7.1'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 
@@ -697,8 +697,8 @@ async function collectSessions(ctx, cfg, range, scope) {
         const out = await collectArchiveRange(source.path, range.start, range.end)
         report.devices.push(...out.devices)
         for (const device of out.devices) {
-          // 设备状态每小时发布一次；超过一天没更新才当作可能落后，避免合盖一晚就报警。
-          if (device.errors?.length || Date.now() - device.scannedThrough > 24 * 3_600_000) report.errors.push({ source: 'sync', message: device.deviceId + ' 采集记录超过 24 小时未更新或存在失败，可能有未上传消息' })
+          // 空闲设备长时间没有新会话是正常的，不当作缺数据；只有采集记录明确报错才提示。
+          if (device.errors?.length) report.errors.push({ source: 'sync', message: device.deviceId + ' 采集记录存在失败，可能有未上传消息' })
         }
         report.unreadable.push(...out.errors.map(item => ({ source: 'sync', ...item })))
         report.files.sync = (report.files.sync || 0) + out.sessions.length
