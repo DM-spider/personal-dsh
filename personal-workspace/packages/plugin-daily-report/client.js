@@ -428,6 +428,22 @@ window.__ModuleLoader__.load({
         if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
       }, [annotationOpen])
 
+      // 选区没了，浮出的「批注」按钮也应该跟着消失。
+      useEffect(() => {
+        const handleSelectionChange = () => {
+          if (annotationOpen) return
+          const root = previewRef.current
+          const selection = selectionOf(root)
+          const active = Boolean(root && selection && !selection.isCollapsed && selection.anchorNode && root.contains(selection.anchorNode))
+          if (active) return
+          setSelectionPop(null)
+          setAnnotationDraft(null)
+          setAnnotationNote('')
+        }
+        document.addEventListener('selectionchange', handleSelectionChange)
+        return () => document.removeEventListener('selectionchange', handleSelectionChange)
+      }, [annotationOpen])
+
       useEffect(() => {
         load(requested.current, true)
       }, [load])
