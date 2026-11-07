@@ -113,7 +113,7 @@ await page.route('**/report/**', async route => {
   const isCurrent = key === currentKey
   await reply(route, { json: { ok: true, scope, period, key, isCurrent, hasReport: true,
     prevKey: { daily: '2026-10-31', weekly: '2026-10-19', monthly: '2026-10' }[period], nextKey: isCurrent ? null : currentKey,
-    shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: [{ at: now }], text: '# 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
+    shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: [{ at: now }], text: '# 2026年11月1日 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
     filePath: 'D:\\Reports\\' + scope + '\\' + period + '\\' + key + '\\draft.md',
     config: { schedule: task, schedules: { work: { daily: reportSchedules['work:daily'] || task }, study: { daily: reportSchedules['study:daily'] || task } },
       projects: [{ id: 'p1', path: 'D:\\WorkingSet\\项目甲', scope: 'work', name: '项目甲' }, { id: 'p2', path: 'D:\\WorkingSet\\项目乙', scope: 'study', name: '项目乙' }],
