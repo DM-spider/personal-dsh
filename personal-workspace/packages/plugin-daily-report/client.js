@@ -22,7 +22,6 @@ window.__ModuleLoader__.load({
     const ANNOTATION_NOTE_LIMIT = 2000
     const ANNOTATION_QUOTE_LIMIT = 600
     const ANNOTATION_BLOCK_LIMIT = 800
-    const PREVIEW_HEIGHT = 560
 
     const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', workbuddy: 'WorkBuddy', sync: '同步会话仓库' }
 
@@ -46,6 +45,14 @@ window.__ModuleLoader__.load({
 
     function pointsTo(body) {
       return { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }
+    }
+
+    /** 错误文案：优先用服务端说明，去掉重复前缀，技术错误给一句可行动的提示。 */
+    function failureText(result, fallback) {
+      const detail = String((result && (result.message || result.error)) || '')
+      if (!detail) return fallback
+      if (/^llm-empty/.test(detail)) return '模型没有返回内容，稍后再试一次。'
+      return detail.startsWith(fallback) ? detail : fallback + '：' + detail
     }
 
     function when(ms) {
@@ -179,6 +186,20 @@ window.__ModuleLoader__.load({
       return h('div', { style: S.doc, className: 'pw-rep-doc' }, nodes)
     }
 
+    function Chevron({ dir }) {
+      return h(
+        'svg',
+        { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true, focusable: 'false' },
+        h('path', {
+          d: dir === 'left' ? 'M10 3.5 5.5 8l4.5 4.5' : 'M6 3.5 10.5 8 6 12.5',
+          stroke: 'currentColor',
+          strokeWidth: 1.6,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
     /* ---------------------------- 面板 ---------------------------- */
 
     function Workbench() {
@@ -188,7 +209,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [loading, setLoading] = useState(true)
       const [note, setNote] = useState(null)
-      const [preview, setPreview] = useState(false)
+      const [preview, setPreview] = useState(true)
       const [newSource, setNewSource] = useState('')
       const [newOutput, setNewOutput] = useState('')
       const [newProject, setNewProject] = useState('')
@@ -206,6 +227,9 @@ window.__ModuleLoader__.load({
       const [selectionPop, setSelectionPop] = useState(null)
       const previewRef = useRef(null)
       const railRef = useRef(null)
+      const composerRef = useRef(null)
+      const addButtonRef = useRef(null)
+      const returnFocusRef = useRef('')
       const scrollRailRef = useRef(false)
       const alive = useRef(true)
       const requested = useRef({ scope: 'work', period: 'daily', key: null })
@@ -241,7 +265,7 @@ window.__ModuleLoader__.load({
           if (!alive.current || target !== requested.current || sequence !== loadSequence.current) return null
           if (!result.ok) {
             requested.current = displayed.current
-            say('err', '读取失败：' + (result.error || ''))
+            say('err', failureText(result, '读取失败'))
             return null
           }
           const next = { ...target, key: result.key }
@@ -253,7 +277,6 @@ window.__ModuleLoader__.load({
           setStatus(result)
           setSharedConfig(result.config)
           if (changed) {
-            setPreview(false)
             setAnnotations([])
             setAnnotationDraft(null)
             setAnnotationOpen(false)
@@ -346,13 +369,32 @@ window.__ModuleLoader__.load({
       }, [])
 
       const cancelAnnotation = useCallback(() => {
+        const quote = annotationDraft && annotationDraft.kind === 'inline' ? annotationDraft.quote : ''
+        returnFocusRef.current = annotationDraft ? annotationDraft.kind : 'inline'
         setAnnotationDraft(null)
         setAnnotationNote('')
         setAnnotationError(null)
         setAnnotationOpen(false)
         setSelectionPop(null)
+        // 窄屏打开编辑器时页面会滚走，取消后回到刚才那句。
+        if (quote) flashQuote(quote)
+      }, [annotationDraft, flashQuote])
+
+      // 浮层关闭后把焦点还回去：整体批注回到按钮，句级批注回到正文。
+      useEffect(() => {
+        if (annotationOpen) return
+        const kind = returnFocusRef.current
+        if (!kind) return
+        if (kind === 'overall') {
+          const button = addButtonRef.current
+          if (!button || button.disabled) return
+          returnFocusRef.current = ''
+          button.focus({ preventScroll: true })
+          return
+        }
+        returnFocusRef.current = ''
         focusPreview()
-      }, [focusPreview])
+      }, [annotationOpen, annotationBusy, focusPreview])
 
       const cancelEdit = useCallback(() => {
         setAnnotationEditing(null)
@@ -461,7 +503,17 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!annotationOpen) return
         const rail = railRef.current
-        if (rail) rail.scrollTop = rail.scrollHeight
+        const node = composerRef.current
+        // 批注栏自己可滚时滚到末尾；窄屏批注栏在文档流里，改滚页面。
+        if (rail && rail.scrollHeight > rail.clientHeight + 4) {
+          rail.scrollTop = rail.scrollHeight
+          return
+        }
+        if (!node || typeof node.scrollIntoView !== 'function') return
+        const rect = node.getBoundingClientRect()
+        if (rect.top >= 0 && rect.bottom <= window.innerHeight) return
+        // 刚点开就要看到输入框，这里不做平滑滚动。
+        node.scrollIntoView({ block: 'nearest' })
       }, [annotationOpen])
 
       // 选区没了，浮出的「批注」按钮也应该跟着消失。
@@ -535,7 +587,7 @@ window.__ModuleLoader__.load({
               'no-output': '请先设置报告保存位置。',
               'no-source': '请先添加会话来源。',
             }[result.error]
-            say(guidance ? 'warn' : 'err', guidance ? (result.message || guidance) : '生成失败：' + (result.error || '') + (result.message ? ' ' + result.message : ''))
+            say(guidance ? 'warn' : 'err', guidance ? (result.message || guidance) : failureText(result, '生成失败'))
             return
           }
           const stats = (result.meta && result.meta.stats) || {}
@@ -557,7 +609,7 @@ window.__ModuleLoader__.load({
           const result = await callJson(CONFIG_URL, pointsTo(patch))
           if (!alive.current) return false
           if (!result.ok) {
-            say('err', result.error === 'bad-cron' ? (result.message || 'cron 表达式不合法') : '设置失败：' + (result.error || ''))
+            say('err', result.error === 'bad-cron' ? (result.message || 'cron 表达式不合法') : failureText(result, '设置失败'))
             return false
           }
           const refreshed = await load()
@@ -680,9 +732,9 @@ window.__ModuleLoader__.load({
               '.pw-rep-link:hover{text-decoration:underline;text-underline-offset:3px}',
               '.pw-rep-link[disabled]{color:' + C.faint + ';cursor:default}',
               '.pw-rep-link[disabled]:hover{color:' + C.faint + '}',
-              '.pw-rep-nav{border:none;background:transparent;color:' + C.dim + ';width:28px;height:34px;line-height:1;font-size:14px;cursor:pointer;padding:0;border-radius:6px;font-family:inherit}',
-              '.pw-rep-nav:hover{background:' + C.layer2 + ';color:' + C.text + '}',
-              '.pw-rep-nav[disabled]{color:' + C.borderStrong + ';cursor:default;background:transparent}',
+              '.pw-rep-nav{border:none;background:transparent;color:' + C.dim + ';width:28px;height:34px;line-height:1;font-size:14px;cursor:pointer;padding:0;border-radius:6px;font-family:inherit;display:inline-flex;align-items:center;justify-content:center}',
+              '.pw-rep-nav:hover:not(:disabled){background:' + C.layer2 + ';color:' + C.text + '}',
+              '.pw-rep-nav[disabled]{color:' + C.dim + ';opacity:.45;cursor:default;background:transparent}',
               '.pw-rep-body{display:flex;align-items:flex-start;gap:16px;min-width:0}',
               '.pw-rep-preview-wrap{position:relative;flex:1 1 auto;min-width:0}',
               '.pw-rep-comment-pop{position:absolute;z-index:3;height:26px;padding:0 10px;border:1px solid ' + C.border + ';border-radius:6px;background:' + C.base + ';color:' + C.text + ';font-size:12px;font-family:inherit;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.12)}',
@@ -690,12 +742,14 @@ window.__ModuleLoader__.load({
               '.pw-rep-note-actions{opacity:0;transition:opacity 120ms ease}',
               '.pw-rep-note:hover .pw-rep-note-actions,.pw-rep-note:focus-within .pw-rep-note-actions{opacity:1}',
               '@media(hover:none){.pw-rep-note-actions{opacity:1}}',
-              '.pw-rep-icon-btn:hover:not(:disabled){background:' + C.layer1 + ';color:' + C.text + '}',
-              '.pw-rep-icon-btn:disabled{opacity:.4;cursor:default}',
               '.pw-rep-cancel:hover{color:' + C.text + '}',
               '.pw-rep-note-save:disabled{opacity:.45;cursor:default}',
-              '.pw-rep-rail{flex:0 0 300px;align-self:stretch;max-height:' + PREVIEW_HEIGHT + 'px;overflow:auto;overscroll-behavior:contain;min-width:0;border-left:1px solid ' + C.border + ';padding-left:16px}',
-              '@container (max-width:840px){.pw-rep-body{flex-direction:column;align-items:stretch}.pw-rep-rail{flex:0 0 auto;width:auto;max-height:none;border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
+              '.pw-rep-rail{flex:0 0 300px;align-self:flex-start;position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto;overscroll-behavior:contain;min-width:0;border-left:1px solid ' + C.border + ';padding-left:16px;background:' + C.base + '}',
+              '@container (max-width:840px){.pw-rep-body{flex-direction:column;align-items:stretch}.pw-rep-rail{position:static;flex:0 0 auto;width:auto;max-height:none;border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
+              '.pw-rep-ghost{border:1px solid ' + C.borderStrong + ';background:' + C.base + ';color:' + C.text + ';border-radius:8px;height:32px;padding:0 14px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap}',
+              '.pw-rep-ghost:hover{background:' + C.layer1 + '}',
+              '.pw-rep-alert-close:hover{color:' + C.text + '}',
+              '@container (max-width:600px){.pw-rep-back{order:2;margin-right:0!important;margin-left:8px}}',
               '.pw-rep-annotations textarea:focus{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         ].join('\n')),
         h(
@@ -706,51 +760,32 @@ window.__ModuleLoader__.load({
               h('h1', { style: S.title }, '报告'),
               h('button', { type: 'button', style: S.primary, disabled: blocked || !status || (period === 'daily' && !scopedProjects.length), onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
           ),
-          h('div', { style: S.scopeTabs, role: 'group', 'aria-label': '报告空间' }, SCOPES.map((item) =>
-            h('button', { key: item.key, type: 'button', className: 'pw-rep-scope', 'data-on': item.key === scope ? '1' : '0', 'aria-pressed': item.key === scope, onClick: () => switchScope(item.key) }, item.label),
-          )),
           h('div', { style: S.toolbar, className: 'pw-report-toolbar' },
-            h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' }, PERIODS.map((item) =>
-              h('button', { key: item.key, type: 'button', className: 'pw-rep-tab', 'data-on': item.key === period ? '1' : '0', 'aria-pressed': item.key === period, onClick: () => switchPeriod(item.key) }, item.label),
-            )),
+            h('div', { style: S.filters },
+              h('div', { style: S.scopeTabs, role: 'group', 'aria-label': '报告空间' }, SCOPES.map((item) =>
+                h('button', { key: item.key, type: 'button', className: 'pw-rep-scope', 'data-on': item.key === scope ? '1' : '0', 'aria-pressed': item.key === scope, onClick: () => switchScope(item.key) }, item.label),
+              )),
+              h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' }, PERIODS.map((item) =>
+                h('button', { key: item.key, type: 'button', className: 'pw-rep-tab', 'data-on': item.key === period ? '1' : '0', 'aria-pressed': item.key === period, onClick: () => switchPeriod(item.key) }, item.label),
+              )),
+            ),
             h('div', { style: S.navGroup },
-              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '上一期', disabled: loading || !status?.prevKey, onClick: () => move(-1) }, '‹'),
+              status && !status.isCurrent
+                ? h('button', { type: 'button', className: 'pw-rep-link pw-rep-back', style: { marginRight: 8 }, disabled: loading, onClick: () => navigate({ scope, period, key: null }) }, '回到当前')
+                : null,
+              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '上一期', disabled: loading || !status?.prevKey, onClick: () => move(-1) }, h(Chevron, { dir: 'left' })),
               h('span', { style: S.dateText }, rangeText),
               short.weekday ? h('span', { style: S.weekday }, short.weekday) : null,
-              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '下一期', disabled: loading || !status?.nextKey || status.isCurrent, onClick: () => move(1) }, '›'),
-              h('button', { type: 'button', className: 'pw-rep-link', style: { marginLeft: 4, visibility: status && !status.isCurrent ? 'visible' : 'hidden' }, disabled: loading || !status || status.isCurrent, onClick: () => navigate({ scope, period, key: null }) }, '回到当前'),
+              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '下一期', disabled: loading || !status?.nextKey || status.isCurrent, onClick: () => move(1) }, h(Chevron, { dir: 'right' })),
             ),
           ),
 
           h('div', { style: S.content, className: 'pw-report-content' },
-            h(Section, {
-                  title: '定时任务',
-                  meta: schedule.enabled && schedule.nextRunAt
-                    ? '下次运行：' + when(schedule.nextRunAt)
-                    : null,
-                  tools: [
-                    h('input', {
-                      key: 'cron',
-                      type: 'text',
-                      style: S.cron,
-                      value: cronInput,
-                      placeholder: DEFAULT_CRONS[period],
-                      spellCheck: false,
-                      disabled: blocked,
-                      onChange: (event) => setCronDraft({ selection: cronSelection, value: event.target.value }),
-                      onBlur: (event) => {
-                        if (event.relatedTarget?.getAttribute('role') !== 'switch') commitCron()
-                      },
-                      onKeyDown: (event) => {
-                        if (event.key === 'Enter') event.currentTarget.blur()
-                      },
-                      'aria-label': 'cron 表达式',
-                    }),
-                    h(Switch, { key: 'switch', checked: schedule.enabled, disabled: blocked, onChange: toggleSchedule }),
-                  ],
-                }),
-
-            h(Notice, { note }),
+            note && note.tone === 'err'
+              ? h('div', { style: S.alert, className: 'pw-rep-alert' },
+                  h('span', { role: 'alert', style: S.alertText }, note.text),
+                  h('button', { type: 'button', className: 'pw-rep-alert-close', style: S.alertClose, 'aria-label': '关闭提示', onClick: () => setNote(null) }, '×'))
+              : null,
 
             h(Record, {
               title: scopeLabel + periodLabel,
@@ -758,6 +793,9 @@ window.__ModuleLoader__.load({
               status: hasReport ? (meta?.sourceErrors?.length || stats?.errors ? '数据不完整' : '已生成') : null,
               tone: meta?.sourceErrors?.length || stats?.errors ? 'warn' : null,
               empty: status ? '本期尚未生成' : '读取中…',
+              action: hasReport
+                ? h('button', { type: 'button', className: 'pw-rep-ghost', 'aria-expanded': preview, 'aria-controls': preview ? 'report-preview' : undefined, onClick: () => setPreview(!preview) }, preview ? '收起' : '预览')
+                : null,
               stats: hasReport ? [
                 stats ? { label: '会话', value: stats.sessions || 0 } : null,
                 stats?.errors ? { label: '报错', value: stats.errors, tone: 'err' } : null,
@@ -774,11 +812,6 @@ window.__ModuleLoader__.load({
                       'div',
                       { style: S.fileRow, className: 'pw-report-file' },
                       h('span', { style: S.filePath, }, status.filePath),
-                      h(
-                        'span',
-                        { style: S.fileActions },
-                        h('button', { type: 'button', className: 'pw-rep-link', 'aria-expanded': preview, 'aria-controls': preview ? 'report-preview' : undefined, onClick: () => setPreview(!preview) }, preview ? '收起' : '预览'),
-                      ),
                     )
                   : null,
                 preview && hasReport && status.text
@@ -810,19 +843,19 @@ window.__ModuleLoader__.load({
                           annotations.length > 0 ? h('span', { style: S.annotationCount }, annotations.length) : null,
                           h('button', {
                             type: 'button',
-                            className: 'pw-rep-icon-btn',
-                            style: S.annotationAddIcon,
-                            'aria-label': '整体批注',
+                            className: 'pw-rep-ghost',
+                            style: S.annotationAdd,
+                            ref: addButtonRef,
                             disabled: annotationOpen || annotationBusy,
                             onClick: startOverall,
-                          }, '＋'),
+                          }, h('span', { 'aria-hidden': true }, '＋'), '整体批注'),
                         ),
                         annotations.length === 0
                           ? (annotationOpen
                               ? null
                               : h('div', { style: S.annotationEmpty },
                                   h('div', null, '还没有批注'),
-                                  h('div', { style: S.annotationEmptyHint }, '选中文字点「批注」，整体意见点右上角 ＋'),
+                                  h('div', { style: S.annotationEmptyHint }, '选中正文添加批注，或点右上角「整体批注」'),
                                 ))
                           : h('div', { style: S.annotationList },
                               visibleAnnotations.map((item) => h('div', { key: item.id, style: S.annotationItem, className: 'pw-rep-note' },
@@ -866,7 +899,7 @@ window.__ModuleLoader__.load({
                           ? h('button', { type: 'button', className: 'pw-rep-link', style: { marginTop: 8 }, onClick: () => setShowOldAnnotations(!showOldAnnotations) }, showOldAnnotations ? '收起上一版 ' + oldAnnotationCount + ' 条' : '显示上一版 ' + oldAnnotationCount + ' 条')
                           : null,
                         annotationOpen && annotationDraft
-                          ? h('div', { style: S.annotationComposer },
+                          ? h('div', { style: S.annotationComposer, ref: composerRef },
                               annotationDraft.kind === 'inline'
                                 ? h('div', { style: S.annotationComposerQuote },
                                     h('span', { style: S.annotationComposerQuoteText }, annotationDraft.quote),
@@ -924,6 +957,33 @@ window.__ModuleLoader__.load({
                   onAdd: addProject,
                 }),
               ),
+            }),
+
+            h(Section, {
+              title: '定时任务',
+              meta: schedule.enabled && schedule.nextRunAt
+                ? '下次运行：' + when(schedule.nextRunAt)
+                : null,
+              tools: [
+                h('input', {
+                  key: 'cron',
+                  type: 'text',
+                  style: S.cron,
+                  value: cronInput,
+                  placeholder: DEFAULT_CRONS[period],
+                  spellCheck: false,
+                  disabled: blocked,
+                  onChange: (event) => setCronDraft({ selection: cronSelection, value: event.target.value }),
+                  onBlur: (event) => {
+                    if (event.relatedTarget?.getAttribute('role') !== 'switch') commitCron()
+                  },
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur()
+                  },
+                  'aria-label': 'cron 表达式',
+                }),
+                h(Switch, { key: 'switch', checked: schedule.enabled, disabled: blocked, onChange: toggleSchedule }),
+              ],
             }),
 
             h('details', { style: S.settings },
@@ -987,6 +1047,7 @@ window.__ModuleLoader__.load({
               }),
             ),
           ),
+          note && note.tone !== 'err' ? h(Notice, { note }) : null,
         ),
       )
     }
@@ -995,15 +1056,18 @@ window.__ModuleLoader__.load({
       ...BASE_STYLES,
       content: { display: 'block' },
       scopeTabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 8, background: C.layer2 },
-      toolbar: { display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', padding: '16px 0 20px' },
+      toolbar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '16px 0 20px' },
+      filters: { display: 'inline-flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', minWidth: 0 },
       tabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 9, background: C.layer2 },
       navGroup: { display: 'inline-flex', alignItems: 'center', gap: 4 },
       dateText: { fontSize: 14, fontWeight: 500, color: C.text, letterSpacing: '-0.01em' },
       weekday: { fontSize: 12, color: C.dim },
       fileRow: { display: 'flex', alignItems: 'center', gap: '4px 16px', flexWrap: 'wrap' },
-      fileActions: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, flex: '0 0 auto' },
-      filePath: { flex: '1 1 320px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
-      preview: { maxHeight: PREVIEW_HEIGHT, overflow: 'auto', overscrollBehavior: 'contain', borderRadius: 10, background: C.layer1, padding: 20 },
+      filePath: { flex: '1 1 220px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
+      preview: { overscrollBehavior: 'contain', borderRadius: 10, background: C.layer1, padding: 20 },
+      alert: { display: 'flex', alignItems: 'flex-start', gap: 12, padding: '12px 16px', marginBottom: 16, border: '1px solid ' + C.border, borderLeft: '3px solid ' + C.err, borderRadius: 10, background: C.base, color: C.text, fontSize: 13, lineHeight: 1.7 },
+      alertText: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
+      alertClose: { border: 'none', background: 'transparent', color: C.dim, fontSize: 16, lineHeight: 1, padding: '2px 4px', cursor: 'pointer', fontFamily: 'inherit' },
       annotationsHead: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: C.dim, marginBottom: 10 },
       annotationCount: { fontSize: 11, color: C.text, background: C.layer2, borderRadius: 999, padding: '1px 7px', lineHeight: '18px' },
       annotationComposer: { padding: 12, borderRadius: 10, background: C.base, border: '1px solid ' + C.border, boxShadow: '0 1px 2px rgba(0,0,0,0.05), 0 8px 24px rgba(0,0,0,0.10)', marginTop: 12 },
@@ -1023,14 +1087,14 @@ window.__ModuleLoader__.load({
       annotationQuote: { width: '100%', border: 'none', background: 'transparent', padding: 0, textAlign: 'left', fontFamily: 'inherit', fontSize: 12, color: C.dim, lineHeight: 1.7, cursor: 'pointer', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' },
       annotationNote: { fontSize: 13, color: C.text, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
       annotationMeta: { display: 'flex', alignItems: 'center', gap: 10, fontSize: 11, color: C.dim },
-      annotationError: { fontSize: 12, color: C.err, lineHeight: 1.6, marginTop: 6 },
-      annotationTag: { fontSize: 10, color: C.text, background: C.layer2, borderRadius: 999, padding: '1px 6px', lineHeight: '16px' },
-      annotationAddIcon: { marginLeft: 'auto', width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: 'none', borderRadius: 6, background: 'transparent', color: C.dim, fontSize: 14, lineHeight: 1, cursor: 'pointer', fontFamily: 'inherit' },
+      annotationError: { fontSize: 12, color: C.text, lineHeight: 1.6, marginTop: 6, borderLeft: '2px solid ' + C.err, paddingLeft: 8 },
+      annotationTag: { fontSize: 11, color: C.text, background: C.layer2, borderRadius: 999, padding: '1px 6px', lineHeight: '16px' },
+      annotationAdd: { marginLeft: 'auto', height: 28, padding: '0 10px', border: '1px solid ' + C.border, borderRadius: 7, background: C.base, color: C.text, fontSize: 12, lineHeight: 1, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 4 },
       doc: { fontSize: 13, lineHeight: 1.78, color: C.text, wordBreak: 'break-word', overflowWrap: 'anywhere' },
       docH1: { fontSize: 21, lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em', marginTop: 0, marginBottom: 14 },
       docH2: { fontSize: 17, lineHeight: 1.5, fontWeight: 650, color: C.text, marginTop: 28, marginBottom: 10 },
       docH3: { fontSize: 14, lineHeight: 1.6, fontWeight: 600, color: C.text, marginTop: 18, marginBottom: 6 },
-      docQuote: { fontSize: 11.5, color: C.dim, paddingLeft: 10, borderLeft: '2px solid ' + C.border, marginBottom: 10 },
+      docQuote: { fontSize: 12, color: C.dim, paddingLeft: 10, borderLeft: '2px solid ' + C.border, marginBottom: 10 },
       docP: { margin: '0 0 7px', minWidth: 0 },
       docBullet: { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '3px 0' },
       bullet: { color: C.dim, flex: '0 0 14px', textAlign: 'center', lineHeight: '23px' },
@@ -1088,7 +1152,7 @@ window.__ModuleLoader__.load({
         settingsSummary: { cursor: 'pointer', fontSize: 13, fontWeight: 550, color: C.dim, padding: '4px 0 18px', userSelect: 'none' },
         statLine: { display: 'flex', gap: '4px 20px', flexWrap: 'wrap', fontSize: 12, color: C.dim, lineHeight: '22px' },
         num: { fontSize: 13, fontWeight: 600, color: C.text, marginLeft: 6, fontVariantNumeric: 'tabular-nums' },
-        issues: { fontSize: 12, color: C.warn, lineHeight: 1.7, overflowWrap: 'anywhere' },
+        issues: { fontSize: 12, color: C.text, lineHeight: 1.7, overflowWrap: 'anywhere', borderLeft: '2px solid ' + C.warn, paddingLeft: 8 },
         note: { position: 'fixed', right: 24, bottom: 24, zIndex: 100, maxWidth: 'min(420px, calc(100% - 48px))', fontSize: 13, lineHeight: '22px', border: '1px solid ' + C.border, padding: '12px 16px', borderRadius: 10, background: C.base, overflowWrap: 'anywhere', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' },
       }
       const css = [
@@ -1124,16 +1188,17 @@ window.__ModuleLoader__.load({
             tools ? h('div', { style: S.tools }, tools) : null),
           body ? h('div', { style: S.body }, body) : null)
       }
-      function Record({ title, time, status, tone, empty = '暂无记录', stats = [], body }) {
+      function Record({ title, time, status, tone, empty = '暂无记录', stats = [], body, action }) {
         const items = stats.filter(Boolean)
         const details = React.Children.toArray(body)
         return h('section', { style: { ...S.section, padding: '16px 24px' }, className: 'pw-panel-section pw-record', 'aria-label': title },
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px 16px' } },
             h('h2', { style: S.sectionTitle }, title),
-            h('div', { className: 'pw-record-meta', style: { display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 12, color: C.dim, lineHeight: '22px' } },
+            h('div', { className: 'pw-record-meta', style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 12, color: C.dim, lineHeight: '22px' } },
               time ? h('span', null, time) : null,
               time && status ? h('span', { 'aria-hidden': true }, '·') : null,
-              h('span', { style: { color: C[tone] || C.dim } }, status || (!time ? empty : null)))),
+              h('span', { style: { color: C[tone] || C.dim } }, status || (!time ? empty : null)),
+              action ? h('span', { style: { display: 'inline-flex', marginLeft: 4 } }, action) : null)),
           items.length ? h('div', { style: { ...S.statLine, marginTop: 8 }, className: 'pw-panel-stats' }, items.map(item =>
             h('span', { key: item.label }, item.label, h('b', { style: { ...S.num, color: C[item.tone] || C.text } }, item.value)))) : null,
           details.length ? h('div', { className: 'pw-record-body', style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 } }, details) : null)

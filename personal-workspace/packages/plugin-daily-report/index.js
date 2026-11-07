@@ -28,7 +28,7 @@ import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 

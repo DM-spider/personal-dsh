@@ -825,7 +825,7 @@ window.__ModuleLoader__.load({
         settingsSummary: { cursor: 'pointer', fontSize: 13, fontWeight: 550, color: C.dim, padding: '4px 0 18px', userSelect: 'none' },
         statLine: { display: 'flex', gap: '4px 20px', flexWrap: 'wrap', fontSize: 12, color: C.dim, lineHeight: '22px' },
         num: { fontSize: 13, fontWeight: 600, color: C.text, marginLeft: 6, fontVariantNumeric: 'tabular-nums' },
-        issues: { fontSize: 12, color: C.warn, lineHeight: 1.7, overflowWrap: 'anywhere' },
+        issues: { fontSize: 12, color: C.text, lineHeight: 1.7, overflowWrap: 'anywhere', borderLeft: '2px solid ' + C.warn, paddingLeft: 8 },
         note: { position: 'fixed', right: 24, bottom: 24, zIndex: 100, maxWidth: 'min(420px, calc(100% - 48px))', fontSize: 13, lineHeight: '22px', border: '1px solid ' + C.border, padding: '12px 16px', borderRadius: 10, background: C.base, overflowWrap: 'anywhere', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' },
       }
       const css = [
@@ -861,16 +861,17 @@ window.__ModuleLoader__.load({
             tools ? h('div', { style: S.tools }, tools) : null),
           body ? h('div', { style: S.body }, body) : null)
       }
-      function Record({ title, time, status, tone, empty = '暂无记录', stats = [], body }) {
+      function Record({ title, time, status, tone, empty = '暂无记录', stats = [], body, action }) {
         const items = stats.filter(Boolean)
         const details = React.Children.toArray(body)
         return h('section', { style: { ...S.section, padding: '16px 24px' }, className: 'pw-panel-section pw-record', 'aria-label': title },
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px 16px' } },
             h('h2', { style: S.sectionTitle }, title),
-            h('div', { className: 'pw-record-meta', style: { display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 12, color: C.dim, lineHeight: '22px' } },
+            h('div', { className: 'pw-record-meta', style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 12, color: C.dim, lineHeight: '22px' } },
               time ? h('span', null, time) : null,
               time && status ? h('span', { 'aria-hidden': true }, '·') : null,
-              h('span', { style: { color: C[tone] || C.dim } }, status || (!time ? empty : null)))),
+              h('span', { style: { color: C[tone] || C.dim } }, status || (!time ? empty : null)),
+              action ? h('span', { style: { display: 'inline-flex', marginLeft: 4 } }, action) : null)),
           items.length ? h('div', { style: { ...S.statLine, marginTop: 8 }, className: 'pw-panel-stats' }, items.map(item =>
             h('span', { key: item.label }, item.label, h('b', { style: { ...S.num, color: C[item.tone] || C.text } }, item.value)))) : null,
           details.length ? h('div', { className: 'pw-record-body', style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 } }, details) : null)
