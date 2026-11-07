@@ -28,7 +28,7 @@ import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.3.0'
+const VERSION = '0.3.1'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 const TZ = 'Asia/Shanghai'
@@ -370,39 +370,12 @@ function normalizeProjects(list) {
   return projects
 }
 
-/** 汇报项目：周报、月报按这些业务名称归并，关键词只用于判断归属。 */
-function normalizeReportProjects(list) {
-  const seen = new Set()
-  const projects = []
-  for (const item of Array.isArray(list) ? list : []) {
-    const raw = typeof item === 'string' ? { name: item } : item || {}
-    const name = String(raw.name || '').trim().slice(0, 40)
-    if (!name || seen.has(name.toLowerCase())) continue
-    seen.add(name.toLowerCase())
-    const source = Array.isArray(raw.keywords) ? raw.keywords : String(raw.keywords || '').split(/[,，、;；\n]+/)
-    const keywords = []
-    for (const value of source) {
-      const keyword = String(value || '').trim().slice(0, 20)
-      if (keyword && !keywords.includes(keyword)) keywords.push(keyword)
-      if (keywords.length >= 12) break
-    }
-    projects.push({
-      id: 'rp-' + createHash('sha1').update(name.toLowerCase()).digest('hex').slice(0, 8),
-      name,
-      keywords,
-    })
-    if (projects.length >= 12) break
-  }
-  return projects
-}
-
 function defaultConfig(rt) {
   return {
     version: 6,
     sources: defaultSources(),
     outputs: [resolve(rt.root)],
     projects: [],
-    reportProjects: [],
     schedule: { enabled: false, cron: DEFAULT_CRONS.daily },
     schedules: normalizeSchedules(),
     migrated: false,
@@ -419,7 +392,6 @@ async function loadConfig(rt) {
     sources: normalizeSources(Array.isArray(raw.sources) ? raw.sources : defaultSources()),
     outputs: normalizeOutputs(raw.outputs, rt.root),
     projects: normalizeProjects(Array.isArray(raw.projects) ? raw.projects : []),
-    reportProjects: normalizeReportProjects(raw.reportProjects),
     schedules,
     schedule: schedules.work.daily,
     migrated: Boolean(raw.migrated),
@@ -445,7 +417,6 @@ async function writeConfig(rt, patch) {
     sources: cfg.sources,
     outputs: cfg.outputs,
     projects: cfg.projects,
-    reportProjects: cfg.reportProjects,
     schedule: cfg.schedule,
     schedules: cfg.schedules,
     migrated: cfg.migrated,
@@ -464,7 +435,6 @@ async function writeConfig(rt, patch) {
   }
   if (patch && Array.isArray(patch.outputs)) next.outputs = normalizeOutputs(patch.outputs, rt.root)
   if (patch && Array.isArray(patch.projects)) next.projects = normalizeProjects(patch.projects)
-  if (patch && Array.isArray(patch.reportProjects)) next.reportProjects = normalizeReportProjects(patch.reportProjects)
   if (patch && patch.schedule && typeof patch.schedule === 'object') {
     const scope = patch.schedule.scope === undefined ? 'work' : patch.schedule.scope
     const period = patch.schedule.period === undefined ? 'daily' : patch.schedule.period
@@ -1022,7 +992,6 @@ async function readStatus(rt, cfg, scope, period, key, file) {
       sources,
       outputs,
       projects: cfg.projects.map((item) => ({ id: item.id, name: item.name, path: item.path, scope: item.scope, readable: existsSync(item.path) })),
-      reportProjects: cfg.reportProjects,
       schedules: cfg.schedules,
       schedule: {
         ...cfg.schedules[scope][period],
@@ -1150,7 +1119,7 @@ const WEEKLY_SYSTEM = [
   '',
   '要求：',
   '1. 按项目组织，不按天、不按任务罗列。同一个项目跨天、跨事项的内容合并成一节，只写这一周该项目的结果、状态和产出。',
-  '2. 每个项目一个三级标题。项目名只能用输入里“汇报项目”给出的名称，或日报中明确写出的项目名。归不进任何已列项目的琐事放“其他事项”；重要但判断不出归属的事放“待确认与疑问”并说明原因，不要硬套一个项目名。',
+  '2. 每个项目一个三级标题。项目名只能用日报里出现过的业务名称（客户、系统、产品或交付物名），不能把英文目录名、模块名或内部代号当项目名。同一业务对象跨天的多个任务合并到一节；归不进任何业务对象的琐事放“其他事项”；重要但判断不出归属的放“待确认与疑问”并说明依据不足。',
   '3. 选重点和排序都看投入：数每个项目在本周日报里出现的天数，天数多的排前面；天数相同再看结果的分量。只花半小时左右的配置、迁移、拷贝、重跑这类过程性操作，合并进对应项目的一句“本周完成”，不单独成节，也不进本周重点。',
   '4. 内部代号必须让外行看懂。P0、P1、P2、P3、批次号、函数名、配置项、秒数不直接当标题或结论；确实要保留时先写中文含义，再用括号补代号，例如“判定放宽与人工标注（原 P0、P1）”。解释不清的代号不写。',
   '5. 进度不用“3/6”“2/4”这类内部计数，改写“已完成”“部分完成，还剩几项待确认”“未开始”，并说清剩下的是什么、卡在谁那里。',
@@ -1191,7 +1160,7 @@ const MONTHLY_SYSTEM = [
   '',
   '要求：',
   '1. 按项目组织，不按天、不按周罗列。同一项目跨周合并，写最终结果和当前状态。',
-  '2. 每个项目一个三级标题。项目名只能用输入里“汇报项目”给出的名称，或日报中明确写出的项目名；归不进任何项目的琐事放“其他事项”，重要但归属不明的放“待确认与疑问”。',
+  '2. 每个项目一个三级标题。项目名只能用日报里出现过的业务名称（客户、系统、产品或交付物名），不能把英文目录名、模块名或内部代号当项目名；归不进任何业务对象的琐事放“其他事项”，重要但归属不明的放“待确认与疑问”。',
   '3. 项目按重要度排序：投入最大、对交付影响最大的在前；只花半小时左右的过程性操作合并进对应项目的一句，不单独成节。',
   '4. 内部代号必须让外行看懂。P0、P1、批次号、函数名、配置项先写中文含义，再用括号补代号；解释不清的不写。',
   '5. 进度不用“3/6”这类内部计数，写“已完成”“部分完成，还剩几项”“未开始”，并说清剩下什么、卡在谁那里。',
@@ -1538,23 +1507,11 @@ function normalizeMarkdown(text) {
   return out.join('\n').trim()
 }
 
-function buildSpanInput(period, range, dailies, missing, cap, reportProjects) {
+function buildSpanInput(period, range, dailies, missing, cap) {
   const lines = []
   lines.push(`周期：${shortLabelOf(period, periodKey(period, range.start), range).text}`)
   lines.push(`已生成日报 ${dailies.length} 天：${dailies.map((item) => item.day.slice(5)).join('、') || '无'}`)
   if (missing.length > 0) lines.push(`缺 ${missing.length} 天日报：${missing.map((day) => day.slice(5)).join('、')}`)
-  const projects = Array.isArray(reportProjects) ? reportProjects : []
-  if (Array.isArray(reportProjects)) {
-    lines.push('')
-    if (projects.length > 0) {
-      lines.push('[汇报项目]（标题和归并只能用这些名称，关键词只用于判断归属）')
-      for (const item of projects) {
-        lines.push('- ' + item.name + (item.keywords.length > 0 ? '：' + item.keywords.join('、') : ''))
-      }
-    } else {
-      lines.push('[汇报项目]（未配置。按日报里明确出现的项目名归并，不要用目录名或内部代号；判断不出归属的写进“待确认与疑问”）')
-    }
-  }
   for (const item of dailies) {
     lines.push('', `=== ${item.day} ${weekdayOf(dayStart(item.day))} ===`)
     // 每节独立保留摘要 避免正文开头耗尽预算后丢掉末尾的问题与建议
@@ -1656,7 +1613,7 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
       : '（缺 ' + missing.length + ' 天）'
   const covered = '依据 ' + items.length + ' 天日报' + missingText
   const cap = period === 'weekly' ? 1800 : 700
-  const input = buildSpanInput(period, range, items, missing, cap, scope === 'work' ? cfg.reportProjects : undefined)
+  const input = buildSpanInput(period, range, items, missing, cap)
   const system = (scope === 'study'
     ? (period === 'weekly' ? STUDY_WEEKLY_SYSTEM : STUDY_MONTHLY_SYSTEM)
     : (period === 'weekly' ? WEEKLY_SYSTEM : MONTHLY_SYSTEM)) + AGENT_REVIEW_RULES + REPORT_WRITING_RULES + REPORT_OUTLINE_RULES
@@ -2001,14 +1958,14 @@ export function apply(ctx, rawConfig) {
         try {
           if (req.method === 'GET') {
             const cfg = await loadConfig(rt)
-            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, reportProjects: cfg.reportProjects, schedule: cfg.schedule, schedules: cfg.schedules })
+            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, schedule: cfg.schedule, schedules: cfg.schedules })
           }
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const cfg = await updateConfig(rt, parsed)
           if (cfg && cfg.ok === false) return send(res, 400, cfg)
-          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, reportProjects: cfg.reportProjects, schedule: cfg.schedule, schedules: cfg.schedules })
+          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, schedule: cfg.schedule, schedules: cfg.schedules })
         } catch (error) {
           send(res, 500, { ok: false, error: String((error && error.message) || error) })
         }
