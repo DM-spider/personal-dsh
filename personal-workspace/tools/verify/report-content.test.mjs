@@ -54,11 +54,11 @@ test('short reports preserve Markdown and unstructured legacy reports remain bou
   assert.ok(summarize('旧稿'.repeat(500), 500).length <= 501)
 })
 
-test('report chapters and projects have consistent hierarchy and restart project numbers', () => {
+test('report chapters and project headings normalize without numbers', () => {
   const result = normalize('# 模型重复的报告标题\n### 一、今天做了什么\n#### 8. 项目甲\n* 完成初稿\n## 9. 项目乙\n+ 完成验证\n**二、未完成事项**\n#### 5. 项目丙\n• 等待验收\n## 问题与建议\n- 提前确认验收条件')
-  assert.match(result, /^## 今天做了什么\n\n### 1\. 项目甲\n\n- 完成初稿/)
-  assert.match(result, /### 2\. 项目乙\n\n- 完成验证/)
-  assert.match(result, /## 未完成事项\n\n### 1\. 项目丙/)
+  assert.match(result, /^## 今天做了什么\n\n### 项目甲\n\n- 完成初稿/)
+  assert.match(result, /### 项目乙\n\n- 完成验证/)
+  assert.match(result, /## 未完成事项\n\n### 项目丙/)
   assert.doesNotMatch(result, /模型重复|####|^\* /m)
   assert.equal(normalize(result), result, 'normalization must be stable when applied again')
 })
@@ -68,6 +68,14 @@ test('span projects carry a short summary in the heading and numbered work', () 
   assert.match(result, /^## 项目进展\n\n### 漏损智能体：售前3页、评测优化、逆向复刻\n\n1\. 售前方案新增3页：/)
   assert.match(result, /\n2\. 漏损评测台优化：/)
   assert.doesNotMatch(result, /### 1\./)
+})
+
+test('daily and study headings use the same unnumbered project template', () => {
+  const work = normalize('## 今天做了什么\n### 1. 外业工单：权限手册、业务测试\n1. 权限手册：整理两份权限说明。\n2. 业务测试：交业务验证配置。')
+  assert.match(work, /## 今天做了什么\n\n### 外业工单：权限手册、业务测试\n\n1\. 权限手册：/)
+  assert.doesNotMatch(work, /### 1\./)
+  const study = normalize('## 掌握情况\n### 1. 检索增强：概念与练习\n1. 掌握：理解检索流程。\n2. 产出：完成练习。')
+  assert.match(study, /## 掌握情况\n\n### 检索增强：概念与练习\n\n1\. 掌握：/)
 })
 
 test('step numbering is sequential and a new chapter starts a new list', () => {
