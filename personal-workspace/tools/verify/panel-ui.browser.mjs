@@ -146,7 +146,7 @@ try {
       await page.screenshot({ path: join(output, key + '.png'), fullPage: true })
     }
   })
-  await check('archive and report register their own navigation entries without feishu', async () => {
+  await check('archive and report register their own navigation entries', async () => {
     const entries = await page.evaluate(() => Object.values(window.navEntries).map(({ id, label, order }) => ({ id, label, order })).sort((a, b) => a.order - b.order))
     assert.deepEqual(entries, [
       { id: 'archive', label: '归档', order: 30 },

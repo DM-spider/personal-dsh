@@ -5,8 +5,6 @@
  * 它不替代业务测试，作用是在每次改动或重启后快速回答一个问题：
  * "插件现在还活着、接口还认人吗？"
  *
- * 飞书工作台已卸载；源码保留，装回时才会跑飞书这一项。
- *
  * 用法：node smoke.mjs --base http://127.0.0.1:59916 [--data <数据根>] [--json]
  * 退出码：0 全通过；1 有失败项。
  */
@@ -54,21 +52,12 @@ async function main() {
     process.exit(1)
   }
 
-  // 1) 飞书：工作台已卸载时返回 404，记为跳过；装回时校验状态字段
-  const feishu = await call('GET', '/feishu-lab/feishu/state')
-  if (feishu.status === 404) {
-    record('飞书 · 未安装（跳过）', true, '404')
-  } else {
-    record('飞书 · /state', feishu.status === 200 && feishu.json && typeof feishu.json.running === 'boolean',
-      feishu.status === 200 ? 'running=' + feishu.json.running + ' locked=' + feishu.json.locked : 'HTTP ' + feishu.status)
-  }
-
-  // 2) 归档：状态接口返回来源表
+  // 1) 归档：状态接口返回来源表
   const archive = await call('GET', '/archive/status')
   const archiveOk = archive.status === 200 && archive.json && Array.isArray(archive.json.sources)
   record('归档 · /status', archiveOk, archiveOk ? 'sources=' + archive.json.sources.length + ' files=' + archive.json.fileCount : 'HTTP ' + archive.status)
 
-  // 3) 归档：只读预览必须不写索引（用配置里的第一个来源）
+  // 2) 归档：只读预览必须不写索引（用配置里的第一个来源）
   if (archiveOk && archive.json.sources.length > 0) {
     const source = archive.json.sources[0]
     const preview = await call('POST', '/archive/preview', { sources: [{ id: source.id, path: source.path }] })
@@ -78,30 +67,30 @@ async function main() {
     record('归档 · /preview', false, '没有可用来源，跳过')
   }
 
-  // 4) 报告：日 / 周 / 月三种周期的状态接口
+  // 3) 报告：日 / 周 / 月三种周期的状态接口
   for (const period of ['daily', 'weekly', 'monthly']) {
     const report = await call('GET', '/report/status?period=' + period)
     const ok = report.status === 200 && report.json && report.json.ok === true && report.json.period === period && Array.isArray(report.json.drafts)
     record('报告 · /status ' + period, ok, ok ? 'hasReport=' + report.json.hasReport + ' drafts=' + report.json.drafts.length : 'HTTP ' + report.status)
   }
 
-  // 4b) 报告批注：空列表也要返回数组和当前稿信息
+  // 3b) 报告批注：空列表也要返回数组和当前稿信息
   const annotations = await call('GET', '/report/annotations?scope=work&period=weekly')
   const annotationsOk = annotations.status === 200 && annotations.json && annotations.json.ok === true && Array.isArray(annotations.json.items)
   record('报告 · /annotations weekly', annotationsOk,
     annotationsOk ? 'items=' + annotations.json.items.length + ' draft=' + ((annotations.json.draft && annotations.json.draft.name) || '无') : 'HTTP ' + annotations.status + ' ' + annotations.text.slice(0, 120))
 
-  // 5) 自进化：状态接口
+  // 4) 自进化：状态接口
   const evolution = await call('GET', '/evolution/status')
   const evolutionOk = evolution.status === 200 && evolution.json && evolution.json.ok === true && Array.isArray(evolution.json.items)
   record('自进化 · /status', evolutionOk, evolutionOk ? 'items=' + evolution.json.items.length : 'HTTP ' + evolution.status)
 
-  // 6) 自进化：确定性验证必须全过
+  // 5) 自进化：确定性验证必须全过
   const verify = await call('POST', '/evolution/verify', {})
   const verifyOk = verify.status === 200 && verify.json && verify.json.ok === true
   record('自进化 · /verify', verifyOk, verifyOk ? verify.json.total + ' 项' : 'failed=' + (verify.json && verify.json.failed))
 
-  // 7) 自进化：没有成功尝试时，发布记录必须拒绝
+  // 6) 自进化：没有成功尝试时，发布记录必须拒绝
   const release = await call('POST', '/evolution/release', { id: '__smoke_unknown__' })
   const releaseOk = release.status === 200 && release.json && release.json.ok === false
   record('自进化 · /release 拒绝未知条目', releaseOk, releaseOk ? release.json.error : 'HTTP ' + release.status)
