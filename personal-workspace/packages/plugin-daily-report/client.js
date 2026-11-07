@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useRef, useState } = React
+    const { useCallback, useEffect, useLayoutEffect, useRef, useState } = React
 
     const PANEL_KEY = 'daily-report'
     const STATUS_URL = '/report/status'
@@ -226,6 +226,7 @@ window.__ModuleLoader__.load({
       const [showOldAnnotations, setShowOldAnnotations] = useState(false)
       const [selectionPop, setSelectionPop] = useState(null)
       const previewRef = useRef(null)
+      const rootRef = useRef(null)
       const railRef = useRef(null)
       const composerRef = useRef(null)
       const addButtonRef = useRef(null)
@@ -243,6 +244,26 @@ window.__ModuleLoader__.load({
         return () => {
           alive.current = false
         }
+      }, [])
+
+      // 批注栏吸附在面板滚动区里。100vh 包含面板外的窗口栏，会让栏底落到面板下方，
+      // 栏内容不长时又不会出现内部滚动条，最后几条批注就再也够不到。
+      useLayoutEffect(() => {
+        const root = rootRef.current
+        if (!root) return undefined
+        const sync = () => {
+          const height = root.clientHeight
+          if (height <= 0) return
+          root.style.setProperty('--pw-rail-max', Math.max(0, height - 32) + 'px')
+        }
+        sync()
+        if (typeof ResizeObserver !== 'function') {
+          window.addEventListener('resize', sync)
+          return () => window.removeEventListener('resize', sync)
+        }
+        const observer = new ResizeObserver(sync)
+        observer.observe(root)
+        return () => observer.disconnect()
       }, [])
 
       const say = useCallback((tone, text) => setNote({ tone, text }), [])
@@ -720,7 +741,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: S.root, className: 'pw-panel pw-rep' },
+        { style: S.root, className: 'pw-panel pw-rep', ref: rootRef },
         h('style', null, BASE_CSS + [
               '.pw-rep-scope{border:0;background:transparent;color:' + C.dim + ';padding:0 22px;height:28px;border-radius:7px;font:inherit;font-size:13px;cursor:pointer}',
               '.pw-rep-scope[data-on="1"]{background:' + C.base + ';color:' + C.text + ';font-weight:500;box-shadow:0 1px 4px rgba(0,0,0,.10)}',
@@ -744,7 +765,7 @@ window.__ModuleLoader__.load({
               '@media(hover:none){.pw-rep-note-actions{opacity:1}}',
               '.pw-rep-cancel:hover{color:' + C.text + '}',
               '.pw-rep-note-save:disabled{opacity:.45;cursor:default}',
-              '.pw-rep-rail{flex:0 0 300px;align-self:flex-start;position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto;overscroll-behavior:contain;min-width:0;border-left:1px solid ' + C.border + ';padding-left:16px;background:' + C.base + '}',
+              '.pw-rep-rail{flex:0 0 300px;align-self:flex-start;position:sticky;top:16px;max-height:var(--pw-rail-max,calc(100vh - 32px));overflow:auto;overscroll-behavior:contain;min-width:0;border-left:1px solid ' + C.border + ';padding:0 0 12px 16px;background:' + C.base + '}',
               '@container (max-width:840px){.pw-rep-body{flex-direction:column;align-items:stretch}.pw-rep-rail{position:static;flex:0 0 auto;width:auto;max-height:none;border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
               '.pw-rep-ghost{border:1px solid ' + C.borderStrong + ';background:' + C.base + ';color:' + C.text + ';border-radius:8px;height:32px;padding:0 14px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap}',
               '.pw-rep-ghost:hover{background:' + C.layer1 + '}',

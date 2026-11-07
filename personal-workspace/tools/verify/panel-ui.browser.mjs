@@ -74,6 +74,7 @@ const reply = async (route, response) => {
 }
 let archiveSchedule = { enabled: false, cron: '30 18 * * *' }
 const reportSchedules = {}
+let reportAnnotations = []
 page.on('pageerror', error => errors.push(error.message))
 page.on('console', message => {
   if (message.type() === 'error' && !/^Failed to load resource:.*400 \(Bad Request\)$/.test(message.text())) errors.push(message.text())
@@ -102,6 +103,7 @@ await page.route('**/archive/**', route => {
 } }) })
 await page.route('**/report/**', async route => {
   const url = new URL(route.request().url()), scope = url.searchParams.get('scope') || 'work', period = url.searchParams.get('period') || 'daily'
+  if (url.pathname === '/report/annotations') return reply(route, { json: { ok: true, items: reportAnnotations, draftSha: 'mock' } })
   if (url.pathname === '/report/config') {
     const patch = route.request().postDataJSON().schedule
     if (patch) reportSchedules[patch.scope + ':' + patch.period] = { ...patch, nextRunAt: patch.enabled ? now + 600_000 : null }
@@ -111,7 +113,7 @@ await page.route('**/report/**', async route => {
   const currentKey = { daily: '2026-11-01', weekly: '2026-10-26', monthly: '2026-11' }[period]
   const key = url.searchParams.get('key') || currentKey
   const isCurrent = key === currentKey
-  await reply(route, { json: { ok: true, scope, period, key, isCurrent, hasReport: true,
+  await reply(route, { json: { ok: true, scope, period, key, isCurrent, hasReport: true, sha: 'mock',
     prevKey: { daily: '2026-10-31', weekly: '2026-10-19', monthly: '2026-10' }[period], nextKey: isCurrent ? null : currentKey,
     shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: [{ at: now }], text: '# 2026年11月1日 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
     filePath: 'D:\\Reports\\' + scope + '\\' + period + '\\' + key + '\\draft.md',
@@ -234,6 +236,52 @@ try {
     await page.getByRole('heading', { name: '学习日报', exact: true }).waitFor()
     assert.equal(await page.getByText('D:\\WorkingSet\\项目甲', { exact: true }).count(), 0)
     await page.getByText('D:\\WorkingSet\\项目乙', { exact: true }).waitFor()
+  })
+  await check('report rail stays inside the panel and its last note and composer are reachable', async () => {
+    await page.setViewportSize({ width: 1200, height: 900 })
+    const frame = await page.addStyleTag({ content: '#root{height:520px!important;overflow:hidden}' })
+    reportAnnotations = Array.from({ length: 8 }, (_, index) => ({
+      id: 'rail-' + index,
+      kind: index === 0 ? 'overall' : 'inline',
+      quote: index === 0 ? '' : '完成项目功能',
+      note: '这一段的结论和建议不够具体，需要补充上线时间、验收口径和后续负责人，避免领导下一次追问。',
+      createdAt: now - (index + 1) * 60_000,
+      anchorState: 'current',
+      heading: index === 0 ? '' : '今天做了什么',
+    }))
+    await mount('archive')
+    await mount('daily-report')
+    await page.locator('.pw-rep-doc').waitFor()
+    await page.locator('.pw-rep-note').first().waitFor()
+    await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 520 })
+    await page.waitForTimeout(120)
+    const fit = await page.evaluate(() => {
+      const panel = document.querySelector('.pw-panel')
+      const rail = document.querySelector('.pw-rep-rail')
+      const panelBox = panel.getBoundingClientRect()
+      const railBox = rail.getBoundingClientRect()
+      return {
+        panelTop: panelBox.top, panelBottom: panelBox.bottom,
+        railTop: railBox.top, railBottom: railBox.bottom,
+        railClientHeight: rail.clientHeight, railScrollHeight: rail.scrollHeight,
+      }
+    })
+    assert.ok(fit.railBottom <= fit.panelBottom + 1, 'rail bottom ' + fit.railBottom + ' <= panel bottom ' + fit.panelBottom)
+    assert.ok(fit.railClientHeight <= fit.panelBottom - 32 + 1, 'rail height fits the panel viewport')
+    assert.ok(fit.railScrollHeight > fit.railClientHeight, 'rail content scrolls internally')
+    await page.locator('.pw-rep-rail').evaluate(node => { node.scrollTop = node.scrollHeight })
+    await page.waitForTimeout(80)
+    const lastNote = await page.locator('.pw-rep-note').last().boundingBox()
+    assert.ok(lastNote.y + lastNote.height <= fit.panelBottom + 1, 'last note ends inside the panel')
+    await page.getByRole('button', { name: '整体批注', exact: true }).click()
+    await page.getByLabel('整体批注内容').waitFor()
+    await page.waitForTimeout(120)
+    const composer = await page.getByLabel('整体批注内容').boundingBox()
+    assert.ok(composer.y >= fit.panelTop && composer.y + composer.height <= fit.panelBottom + 1, 'composer stays inside the panel')
+    await page.screenshot({ path: join(output, 'report-rail-bottom.png') })
+    reportAnnotations = []
+    await frame.evaluate(node => node.remove())
+    await page.setViewportSize({ width: 1100, height: 980 })
   })
   await check('all panels fit narrow windows', async () => {
     await page.setViewportSize({ width: 440, height: 900 })
