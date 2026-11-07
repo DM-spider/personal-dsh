@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 // Exercise the production text helpers without starting the plugin or loading personal data.
 const source = await readFile(new URL('../../packages/plugin-daily-report/index.js', import.meta.url), 'utf8')
-const helpers = ['clip', 'stripDailyHeading', 'summarizeDailySections', 'normalizeMarkdown']
+const helpers = ['clip', 'stripDailyHeading', 'summarizeDailySections', 'normalizeMarkdown', 'annotationInput']
 const definitions = helpers.map((name) => {
   const start = source.indexOf(`function ${name}(`)
   const end = source.indexOf('\n}', start) + 2
@@ -14,6 +14,19 @@ const definitions = helpers.map((name) => {
 }).join('\n')
 const summarize = runInNewContext(`${definitions}\nsummarizeDailySections`)
 const normalize = runInNewContext(`${definitions}\nnormalizeMarkdown`)
+const annotationInput = runInNewContext(`${definitions}\nannotationInput`)
+
+test('current annotations become bounded generation notes without placeholders', () => {
+  const notes = annotationInput([
+    { quote: '第一段原句\n第二段原句', note: '这里写清楚做了什么\nxxxx' },
+    { quote: '', note: '整篇再聚焦结果' },
+    { quote: '旧原句', note: '   ' },
+  ])
+  assert.match(notes, /原句：第一段原句 第二段原句\n {2}意见：这里写清楚做了什么/)
+  assert.match(notes, /针对：整篇\n {2}意见：整篇再聚焦结果/)
+  assert.doesNotMatch(notes, /xxxx|旧原句/)
+  assert.ok(annotationInput([{ quote: 'x', note: '很长'.repeat(1000) }]).length < 700)
+})
 
 test('weekly and monthly digest retain feedback after a long task section', () => {
   const text = '# 工作日报\n\n> 日期和来源\n\n## 今天做了什么\n- ' + '工作进展'.repeat(600)
