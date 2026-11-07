@@ -41,7 +41,7 @@ const longBody = [
   '',
   '### 个人工作台',
   '- 完成报告批注：选中正文即可留下意见，批注与正文分开保存，改稿后按原句重新定位。',
-  '- 批注列表支持编辑、删除和「显示上一版」，改稿后保留历史意见，不再整段丢失。',
+  '- 批注列表支持编辑、删除；批注只属于写下它的那版稿子，重新生成的新稿不继承旧批注。',
   '- 修复了切换工作/学习空间时正文短暂空白的问题，切换过程中保留当前内容。',
   '- 把「立即生成」的耗时从 41 s 降到 12 s，主要来自会话读取的并发改造。',
   '',
@@ -62,7 +62,7 @@ const longBody = [
 const entries = [
   { id: 'a1', kind: 'overall', quote: '', note: '整体节奏可以，但开头缺一句结论，领导需要先看到结果。', createdAt: new Date(now - 3600_000).toISOString(), anchorState: 'current', heading: '' },
   { id: 'a2', kind: 'inline', quote: '完成报告批注：选中正文即可留下意见', note: '这里补一句上线时间。', createdAt: new Date(now - 1800_000).toISOString(), anchorState: 'current', heading: '个人工作台' },
-  { id: 'a3', kind: 'inline', quote: '把「立即生成」的耗时从 41 s 降到 12 s', note: '这个数和方法对不上，确认后再写。', createdAt: new Date(now - 900_000).toISOString(), anchorState: 'moved', heading: '个人工作台' },
+  { id: 'a3', kind: 'inline', quote: '把「立即生成」的耗时从 41 s 降到 12 s', note: '这个数和方法对不上，确认后再写。', createdAt: new Date(now - 900_000).toISOString(), anchorState: 'current', heading: '个人工作台' },
 ]
 const status = {
   ok: true, scope: 'work', period: 'daily', key: '2026-11-01', isCurrent: true, hasReport: true,

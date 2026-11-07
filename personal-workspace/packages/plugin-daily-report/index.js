@@ -28,7 +28,7 @@ import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.6.0'
+const VERSION = '0.6.1'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 
@@ -1006,11 +1006,12 @@ async function readAnnotations(cfg, scope, period, key) {
   const file = annotationFile(cfg, scope, period, key)
   const draft = await currentDraft(cfg, scope, period, key)
   const doc = file ? await loadAnnotationFile(file) : null
-  const items = (doc ? doc.items : []).map((item) => ({ ...item, anchorState: anchorStateOf(item, draft) }))
+  // 批注属于写下它的那版稿子：旧稿批注留在文件里，但不再随新稿显示。
+  const items = (doc ? doc.items : []).filter((item) => anchorStateOf(item, draft) === 'current')
   return { ok: true, file, draft: { name: draft.name, sha: draft.sha }, items }
 }
 
-/** 该期间的全部批注都是对这份报告的修改意见；原句已不在时也照样执行，是否过时由用户删除决定。 */
+/** 只把当前稿的批注带进重新生成；新稿不继承旧稿的批注。 */
 async function spanAnnotations(cfg, scope, period, key) {
   try {
     const result = await readAnnotations(cfg, scope, period, key)

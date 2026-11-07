@@ -260,7 +260,6 @@ window.__ModuleLoader__.load({
       const [annotationBusy, setAnnotationBusy] = useState(false)
       const [annotationError, setAnnotationError] = useState(null)
       const [editError, setEditError] = useState(null)
-      const [showOldAnnotations, setShowOldAnnotations] = useState(false)
       const [selectionPop, setSelectionPop] = useState(null)
       const previewRef = useRef(null)
       const rootRef = useRef(null)
@@ -340,7 +339,6 @@ window.__ModuleLoader__.load({
             setAnnotationOpen(false)
             setAnnotationEditing(null)
             setAnnotationConfirm(null)
-            setShowOldAnnotations(false)
             setSelectionPop(null)
           }
           return result
@@ -771,8 +769,6 @@ window.__ModuleLoader__.load({
 
       const short = (status && status.shortLabel) || { text: periodLabel, weekday: null }
       const rangeText = short.text
-      const oldAnnotationCount = annotations.filter((item) => item.anchorState !== 'current').length
-      const visibleAnnotations = annotations.filter((item) => item.anchorState === 'current' || showOldAnnotations)
 
       return h(
         'div',
@@ -914,7 +910,7 @@ window.__ModuleLoader__.load({
                                   h('div', { style: S.annotationEmptyHint }, '选中正文添加批注，或点右上角「整体批注」'),
                                 ))
                           : h('div', { style: S.annotationList },
-                              visibleAnnotations.map((item) => h('div', { key: item.id, style: S.annotationItem, className: 'pw-rep-note' },
+                              annotations.map((item) => h('div', { key: item.id, style: S.annotationItem, className: 'pw-rep-note' },
                                 item.kind === 'overall'
                                   ? null
                                   : h('button', { type: 'button', style: S.annotationQuote, onClick: () => flashQuote(item.quote) }, item.quote),
@@ -940,8 +936,6 @@ window.__ModuleLoader__.load({
                                 h('div', { style: S.annotationMeta },
                                   item.kind === 'overall' ? h('span', { style: S.annotationTag }, '整体') : null,
                                   h('span', null, stampOf(item.createdAt)),
-                                  item.anchorState === 'moved' ? h('span', null, '上一版') : null,
-                                  item.anchorState === 'orphan' ? h('span', null, '原句已不在') : null,
                                   annotationEditing && annotationEditing.id === item.id
                                     ? null
                                     : h('span', { style: S.annotationActionsInline, className: 'pw-rep-note-actions' },
@@ -951,9 +945,6 @@ window.__ModuleLoader__.load({
                                 ),
                               )),
                             ),
-                        oldAnnotationCount > 0
-                          ? h('button', { type: 'button', className: 'pw-rep-link', style: { marginTop: 8 }, onClick: () => setShowOldAnnotations(!showOldAnnotations) }, showOldAnnotations ? '收起上一版 ' + oldAnnotationCount + ' 条' : '显示上一版 ' + oldAnnotationCount + ' 条')
-                          : null,
                         annotationOpen && annotationDraft
                           ? h('div', { style: S.annotationComposer, ref: composerRef },
                               annotationDraft.kind === 'inline'
