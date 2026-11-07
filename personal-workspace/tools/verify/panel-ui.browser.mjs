@@ -283,6 +283,22 @@ try {
     await frame.evaluate(node => node.remove())
     await page.setViewportSize({ width: 1100, height: 980 })
   })
+  await check('a quote that spans a heading and its list scrolls to the first block', async () => {
+    await page.setViewportSize({ width: 1200, height: 900 })
+    reportAnnotations = [{
+      id: 'span-quote', kind: 'inline', quote: '今天做了什么\n- 完成项目功能',
+      note: '这一段整体再展开一点。', createdAt: now, anchorState: 'current', heading: '今天做了什么',
+    }]
+    await mount('archive')
+    await mount('daily-report')
+    await page.locator('.pw-rep-note').first().waitFor()
+    await page.locator('.pw-rep-note').first().locator('button').first().click()
+    await page.waitForTimeout(120)
+    assert.equal(await page.getByText('原句已不在当前稿').count(), 0, 'spanning quote is not reported missing')
+    const highlight = await page.locator('.pw-rep-doc [data-md="h2"]').filter({ hasText: '今天做了什么' }).evaluate(node => node.style.background)
+    assert.notEqual(highlight, '', 'the heading at the start of the quote is highlighted')
+    reportAnnotations = []
+  })
   await check('all panels fit narrow windows', async () => {
     await page.setViewportSize({ width: 440, height: 900 })
     for (const key of ['archive', 'daily-report', 'session-sync']) {

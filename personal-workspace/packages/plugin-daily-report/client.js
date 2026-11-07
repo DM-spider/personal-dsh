@@ -115,6 +115,43 @@ window.__ModuleLoader__.load({
       save()
     }
 
+    /**
+     * 找到批注原句所在的正文块。选区可能跨标题和下面的列表，此时整句不会出现在
+     * 任何单个块里；退到最长可匹配前缀，滚到这段的起点，而不是误报「原句已不在」。
+     */
+    function quoteBlockOf(root, quote) {
+      const container = docRootOf(root)
+      const needle = normalizeForMatch(quote)
+      if (!container || !needle) return null
+      const blocks = Array.from(container.children)
+      const texts = blocks.map((el) => normalizeForMatch(el.textContent))
+      const exact = blocks.find((_, index) => texts[index].includes(needle))
+      if (exact) return exact
+      let best = null
+      let bestLength = 0
+      blocks.forEach((el, index) => {
+        const text = texts[index]
+        if (!text) return
+        let low = 1
+        let high = Math.min(needle.length, text.length)
+        let found = 0
+        while (low <= high) {
+          const middle = (low + high) >> 1
+          if (text.includes(needle.slice(0, middle))) {
+            found = middle
+            low = middle + 1
+          } else {
+            high = middle - 1
+          }
+        }
+        if (found > bestLength) {
+          bestLength = found
+          best = el
+        }
+      })
+      return bestLength >= 4 ? best : null
+    }
+
     /** 从选区往前找最近的二级/三级标题，作为批注所在章节。 */
     function headingOf(node, root) {
       if (!node || !root) return ''
@@ -269,7 +306,7 @@ window.__ModuleLoader__.load({
       const say = useCallback((tone, text) => setNote({ tone, text }), [])
 
       useEffect(() => {
-        if (!note || note.tone !== 'ok') return
+        if (!note || note.tone === 'err') return
         const timer = window.setTimeout(() => setNote((current) => current === note ? null : current), 4000)
         return () => window.clearTimeout(timer)
       }, [note])
@@ -332,9 +369,7 @@ window.__ModuleLoader__.load({
       const flashQuote = useCallback((quote) => {
         const root = previewRef.current
         if (!root) return
-        const needle = normalizeForMatch(quote)
-        if (!needle) return
-        const hit = Array.from(docRootOf(root).children).find((el) => normalizeForMatch(el.textContent).includes(needle))
+        const hit = quoteBlockOf(root, quote)
         if (!hit) {
           say('warn', '原句已不在当前稿')
           return
