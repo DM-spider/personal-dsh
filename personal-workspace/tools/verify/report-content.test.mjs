@@ -63,9 +63,9 @@ test('report chapters and projects have consistent hierarchy and restart project
   assert.equal(normalize(result), result, 'normalization must be stable when applied again')
 })
 
-test('span projects are unnumbered and concrete work is numbered', () => {
-  const result = normalize('## 项目进展\n### 1. 漏损智能体：售前方案新增3页，测评标注优化\n售前方案新增3页，测评标注优化及智能体逆向\n1. 售前方案新增3页：新增统一入口、夜间异常处置和分角色价值三页，原稿逐页比对一致。\n2. 漏损评测台优化：完成结果对比和过程评测改造。', false)
-  assert.match(result, /^## 项目进展\n\n### 漏损智能体：售前方案新增3页，测评标注优化\n\n售前方案新增3页，测评标注优化及智能体逆向\n\n1\. 售前方案新增3页：/)
+test('span projects carry a short summary in the heading and numbered work', () => {
+  const result = normalize('## 项目进展\n### 1. 漏损智能体：售前3页、评测优化、逆向复刻\n1. 售前方案新增3页：新增统一入口、夜间异常处置和分角色价值三页，原稿逐页比对一致。\n2. 漏损评测台优化：完成结果对比和过程评测改造。', false)
+  assert.match(result, /^## 项目进展\n\n### 漏损智能体：售前3页、评测优化、逆向复刻\n\n1\. 售前方案新增3页：/)
   assert.match(result, /\n2\. 漏损评测台优化：/)
   assert.doesNotMatch(result, /### 1\./)
 })
