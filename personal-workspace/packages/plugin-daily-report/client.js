@@ -76,6 +76,14 @@ window.__ModuleLoader__.load({
       return (root && root.querySelector && root.querySelector('.pw-rep-doc')) || root
     }
 
+    /** 面板若挂在 shadow root 里，window.getSelection 可能拿不到，退回根节点的选区。 */
+    function selectionOf(root) {
+      const scope = root && typeof root.getRootNode === 'function' ? root.getRootNode() : null
+      const local = scope && typeof scope.getSelection === 'function' ? scope.getSelection() : null
+      if (local && typeof local.toString === 'function' && !local.isCollapsed) return local
+      return window.getSelection()
+    }
+
     function stampOf(iso) {
       const time = Date.parse(iso)
       return Number.isFinite(time) ? when(time) : ''
@@ -266,7 +274,7 @@ window.__ModuleLoader__.load({
 
       const captureSelection = useCallback(() => {
         const root = previewRef.current
-        const selection = window.getSelection()
+        const selection = selectionOf(root)
         if (!root || !selection || selection.rangeCount === 0 || selection.isCollapsed) return
         const anchor = selection.anchorNode
         const focus = selection.focusNode
