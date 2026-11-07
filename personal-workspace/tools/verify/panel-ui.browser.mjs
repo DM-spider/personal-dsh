@@ -27,7 +27,7 @@ const primitives = code => code.slice(code.indexOf('    // Shared panel primitiv
 assert.equal(primitives(archiveCode), primitives(reportCode), 'independent bundles must use the same panel primitives')
 const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{font-family:system-ui,"Microsoft YaHei",sans-serif}</style>
 <div id="root"></div><script src="/react.js"></script><script src="/react-dom.js"></script><script>
-window.panels={};window.__ModuleLoader__={load(spec){spec.factory(()=>React).apply({slots:{inject(name,fn){fn()},register(slot,render){panels[slot.key]=render}}})}};
+window.panels={};window.navEntries={};window.__ModuleLoader__={load(spec){spec.factory(()=>React).apply({slots:{inject(name,fn){fn()},register(slot,render){if(slot.name==='main')panels[slot.key]=render;if(slot.name==='workspace.nav.entry')navEntries[slot.id]={id:slot.id,label:slot.label,order:slot.order};return()=>{}}}})}};
 const root=ReactDOM.createRoot(document.getElementById('root'));window.mount=key=>root.render(React.createElement(React.Fragment,{key},panels[key]()));
 </script><script src="/archive.js"></script><script src="/report.js"></script></html>`
 const server = createServer(async (req, res) => {
@@ -143,6 +143,14 @@ try {
       assert.equal(await page.locator('.pw-panel [title]').count(), 0)
       await page.screenshot({ path: join(output, key + '.png'), fullPage: true })
     }
+  })
+  await check('archive and report register their own navigation entries without feishu', async () => {
+    const entries = await page.evaluate(() => Object.values(window.navEntries).map(({ id, label, order }) => ({ id, label, order })).sort((a, b) => a.order - b.order))
+    assert.deepEqual(entries, [
+      { id: 'archive', label: '归档', order: 30 },
+      { id: 'daily-report', label: '报告', order: 40 },
+      { id: 'session-sync', label: '会话', order: 50 },
+    ])
   })
   await check('sources use only add/remove controls and keep the schedule switch', async () => {
     await page.getByRole('heading', { name: '同步设置', exact: true }).waitFor()

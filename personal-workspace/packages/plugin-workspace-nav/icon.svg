@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Workspace navigation">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#334155"/>
+  <rect x="13" y="15" width="38" height="11" rx="5.5" fill="#ffffff"/>
+  <rect x="13" y="32" width="16" height="11" rx="5.5" fill="#ffffff" opacity="0.75"/>
+  <rect x="35" y="32" width="16" height="11" rx="5.5" fill="#ffffff" opacity="0.45"/>
+</svg>

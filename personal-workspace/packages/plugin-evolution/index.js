@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 
 export const inject = ['webServer']
 
-const VERSION = '0.1.0'
+const VERSION = '0.2.0'
 const MAX_ATTEMPTS = 2
 
 /** 从插件目录往上找 pnpm-workspace.yaml，用来定位工具脚本；找不到就返回 null。 */

@@ -21,7 +21,7 @@ const assets = {
 }
 const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#f7f8fa}</style>
 <div id="root"></div><script src="/react.js"></script><script src="/react-dom.js"></script><script>
-window.panels={};window.__ModuleLoader__={load(spec){spec.factory(()=>React).apply({slots:{inject(name,fn){fn()},register(slot,render){panels[slot.key]=render}}})}};
+window.panels={};window.__ModuleLoader__={load(spec){spec.factory(()=>React).apply({slots:{inject(name,fn){fn()},register(slot,render){if(slot.name==='main')panels[slot.key]=render;return()=>{}}}})}};
 const root=ReactDOM.createRoot(document.getElementById('root'));window.mount=(key,token)=>{document.getElementById('root').dataset.mounted='';root.render(React.createElement(React.Fragment,{key:key+':'+(token||0)},panels[key]()));requestAnimationFrame(()=>requestAnimationFrame(()=>{document.getElementById('root').dataset.mounted=String(token||0)}))};
 </script><script src="/report.js"></script></html>`
 const server = createServer(async (req, res) => {

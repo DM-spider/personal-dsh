@@ -910,6 +910,8 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, () => h(Workbench)))
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'session-sync' }, () => h(SessionSyncPanel)))
+        ctx.slots.inject('workspace.nav.entry', () => ctx.slots.register({ name: 'workspace.nav.entry', id: PANEL_KEY, order: 30, label: '归档' }, () => null))
+        ctx.slots.inject('workspace.nav.entry', () => ctx.slots.register({ name: 'workspace.nav.entry', id: 'session-sync', order: 50, label: '会话' }, () => null))
       },
     }
   },

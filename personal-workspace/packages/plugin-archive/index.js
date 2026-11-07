@@ -17,7 +17,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 
 export const inject = ['webServer']
 
-const VERSION = '0.3.2'
+const VERSION = '0.4.0'
 const TZ = 'Asia/Shanghai'
 const LOCK_TTL_MS = 15 * 60_000
 const MAX_DEPTH = 12

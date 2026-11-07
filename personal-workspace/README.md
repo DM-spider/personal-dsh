@@ -1,6 +1,6 @@
 # 个人工作平台 · 插件工作区
 
-基于官方 dsh 桌面版的个人办公插件组合。四个业务插件（飞书、归档、报告、自进化）独立成包，可分别安装、停用、升级；不修改宿主本体。
+基于官方 dsh 桌面版的个人办公插件组合。五个插件（飞书、归档、报告、自进化、顶栏导航）独立成包，可分别安装、停用、升级；不修改宿主本体。导航入口由各插件自己注册，飞书停用不影响其它入口。
 
 ## 目录
 
@@ -8,6 +8,7 @@
 personal-workspace/
 ├─ packages/
 │  ├─ plugin-feishu-lab/      # 飞书身份工作台（已交付：一键切换）
+│  ├─ plugin-workspace-nav/   # 顶栏导航：各插件注册自己的入口
 │  ├─ plugin-archive/         # 文档归档（已交付：核心链路）
 │  ├─ plugin-daily-report/    # 报告：日报 / 周报 / 月报
 │  └─ plugin-evolution/       # 自进化实验
@@ -48,8 +49,18 @@ personal-workspace/
 一个原生飞书客户端 + 一键切换：扫描账号 → 点圆圈 → 切换并把飞书带到前台。详见 `docs/decisions/0002-feishu-switch-native.md`。
 
 - 接口：`GET /feishu-lab/feishu/state`（运行/锁屏/窗口/当前账号，只读、不弹浮层）、`GET /feishu-lab/feishu/accounts`（扫描，会短暂弹浮层）、`POST /feishu-lab/feishu/switch`。
+- 顶栏只放飞书自己的账号条：`飞书` 标签 + 账号圆点 + 状态；点「飞书」打开工作台，停用这个插件只影响它自己的条和工作台入口。
 - 异常状态：飞书未运行、屏幕锁定、扫描失败、切换失败都有独立文案；界面每 10 秒刷新一次状态，窗口重新获得焦点时立即刷新。**窗口缩到托盘时不算异常、不亮红点**，点切换/扫描会自动唤回窗口再执行（状态轮询本身不唤醒，避免窗口自己弹出）。
 - 未读提示：**本版未实现，相关代码已移除**。实测结论：飞书原生客户端只给当前账号渲染未读角标，其它账号在界面上不存在，读不到任何信号；窗口缩到托盘或停在非消息页时，连当前账号也读不到。要做只能走开放平台 API，属于后续范围。
+
+### 顶栏导航（plugin-workspace-nav）
+
+只做顶栏导航，不引用飞书，也不写死任何面板：
+
+- 在 `shell.overlay` 注册导航条，并声明 `workspace.nav.entry` 子槽位；各面板插件自己注册入口（归档 30 / 报告 40 / 会话 50 / 自进化 60 / 工作台 70）。
+- 导航条固定 `left: 200`；飞书条固定 `right: 96`，两条各自独立定位。不扫描宿主菜单文本，也不用双击。
+- 窗口宽度 ≤ 840 时导航收成「导航 ▾」菜单（↑ / ↓ / Esc 可用）；≤ 560 时飞书条只留账号点。
+- 停飞书只少「工作台」，停报告只少「报告」，导航条不会出现死按钮。
 
 ### 报告 · 日报 / 周报 / 月报（plugin-daily-report）
 
@@ -157,13 +168,14 @@ node tools/verify/smoke.mjs --base "$env:DSH_WEB_URL"
 
 路径组件的设计范围只包括路径展示/输入行及其右侧的添加、移除操作区，沿用原有尺寸、悬停和焦点反馈。「添加」与「移除」均放在框外右边，同为 56×30px，使用固定 56px 操作列，与路径框间隔 8px；移除未显示时也保留占位，确保上下对齐。调整这些局部样式不连带修改面板布局、路径内容或保存规则；路径仍在明确点击添加/移除时保存。
 
-归档、报告与会话统一使用相同的界面基础组件，仍各自打包，不依赖其他插件的运行时状态。`tools/verify/panel-ui.browser.mjs` 使用真实 React 和无头 Chrome，接口全部由虚构数据替代，覆盖来源添加与移除、路径显式保存、输入保留、定时隔离、角色切换、报告默认展开、批注框进入视口、首次配置及窄窗口布局；`tools/verify/report-shots.mjs` 用同一套虚构数据输出 1440 / 1024 / 420 三档截图，供视觉自检。
+归档、报告与会话统一使用相同的界面基础组件，仍各自打包，不依赖其他插件的运行时状态。`tools/verify/panel-ui.browser.mjs` 使用真实 React 和无头 Chrome，接口全部由虚构数据替代，覆盖来源添加与移除、路径显式保存、输入保留、定时隔离、角色切换、报告默认展开、批注框进入视口、导航入口注册、首次配置及窄窗口布局；`tools/verify/report-shots.mjs` 用同一套虚构数据输出 1440 / 1024 / 420 三档截图，供视觉自检；`tools/verify/workspace-nav.browser.mjs` 渲染真实顶栏组件，验证飞书停用后其它入口仍在、页面出现「编辑」按钮时两条浮层不移动。
 
 在临时依赖项目里准备 `react@18.3.1`、`react-dom@18.3.1`，让 `NODE_PATH` 包含可用的 Playwright，然后从仓库根目录执行：
 
 ```powershell
 node personal-workspace/tools/verify/panel-ui.browser.mjs --deps <临时依赖项目绝对路径>
 node personal-workspace/tools/verify/report-shots.mjs --deps <临时依赖项目绝对路径>
+node personal-workspace/tools/verify/workspace-nav.browser.mjs --deps <临时依赖项目绝对路径>
 ```
 
 截图默认写到被 Git 忽略的 `.fixtures/panel-ui-screenshots/` 与 `.fixtures/report-shots/`。测试不安装插件，也不读取真实会话。

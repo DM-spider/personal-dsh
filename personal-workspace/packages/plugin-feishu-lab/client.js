@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useRef, useState } = React
+    const { useCallback, useEffect, useState } = React
 
     const PANEL_KEY = 'feishu-lab'
     const ACCOUNTS_URL = '/feishu-lab/feishu/accounts'
@@ -77,7 +77,8 @@ window.__ModuleLoader__.load({
     function shortLabel(name) {
       const value = String(name || '').trim()
       if (!value) return '?'
-      return value.slice(0, 2)
+      // “飞书个人用户”这类名字去掉前缀再取两个字，避免和条上的「飞书」标签重复。
+      return (value.replace(/^飞书/, '') || value).slice(0, 2)
     }
 
     /* -------------------------------- 工作台 -------------------------------- */
@@ -331,15 +332,10 @@ window.__ModuleLoader__.load({
     }
 
     /* --------------------------- 窗口标题栏 --------------------------- *
-     * 挂在 shell.overlay（整框浮层、默认点击穿透），定位到 Windows 标题栏
-     * 右侧、窗口按钮左边。指针事件只在自己这一条上打开，不挡下面的应用。
+     * 挂在 shell.overlay（整框浮层、默认点击穿透），只放飞书自己的账号条：
+     * 定位到 Windows 标题栏右侧、窗口按钮左边。导航入口归各面板插件，
+     * 这个组件不再替其它插件画按钮，也不再测量宿主菜单的位置。
      * ------------------------------------------------------------------ */
-    const ENTRY = [
-      { key: 'archive', label: '归档', panel: true },
-      { key: 'daily-report', label: '报告', panel: true },
-      { key: 'session-sync', label: '会话', panel: true },
-      { key: 'evolution', label: '自进化', status: '/evolution/status', action: '/evolution/scan', actionLabel: '读取文件' },
-    ]
 
     function TopBar(props) {
       const layout = props.layout
@@ -347,53 +343,7 @@ window.__ModuleLoader__.load({
       const [cache, setCache] = useState(readCache())
       const [runtime, setRuntime] = useState(null)
       const [busy, setBusy] = useState('')
-      const [openKey, setOpenKey] = useState(null)
-      const [data, setData] = useState({})
       const [notice, setNotice] = useState('')
-      const [left, setLeft] = useState(200)
-      const barRef = useRef(null)
-
-      // 顶栏左侧是宿主的菜单（应用/编辑），侧边栏收起时它会左移；
-      // 这里实时量一下菜单右边缘，换算到浮层自己的坐标系，避免压住它。
-      useEffect(() => {
-        const collect = (root, out) => {
-          for (const node of root.querySelectorAll('*')) {
-            out.push(node)
-            if (node.shadowRoot) collect(node.shadowRoot, out)
-          }
-        }
-        const measure = () => {
-          const bar = barRef.current
-          if (!bar) return
-          const nodes = []
-          collect(document.body, nodes)
-          let right = 0
-          for (const node of nodes) {
-            const text = (node.textContent || '').replace(/\s+/g, '')
-            if (text !== '应用' && text !== '编辑') continue
-            const rect = node.getBoundingClientRect()
-            if (!rect.width || rect.height > 80 || rect.top < -2 || rect.top > 90) continue
-            right = Math.max(right, rect.right)
-          }
-          if (!right) return
-          const rect = bar.getBoundingClientRect()
-          const styleLeft = parseFloat(window.getComputedStyle(bar).left) || 0
-          const offset = rect.left - styleLeft
-          setLeft(Math.max(200, Math.round(right - offset + 12)))
-        }
-        const timer = window.setTimeout(measure, 80)
-        const onPointer = () => window.setTimeout(measure, 200)
-        window.addEventListener('resize', measure)
-        document.addEventListener('click', onPointer, true)
-        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
-        if (observer) observer.observe(document.body)
-        return () => {
-          window.clearTimeout(timer)
-          window.removeEventListener('resize', measure)
-          document.removeEventListener('click', onPointer, true)
-          if (observer) observer.disconnect()
-        }
-      }, [])
 
       useEffect(() => {
         const pull = () => setCache(readCache())
@@ -421,49 +371,6 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', onFocus)
         }
       }, [])
-
-      useEffect(() => {
-        if (!openKey) return undefined
-        const onDown = (event) => {
-          const target = event.target
-          if (target && target.closest && target.closest('[data-pw-topbar]')) return
-          setOpenKey(null)
-        }
-        window.addEventListener('mousedown', onDown, true)
-        return () => window.removeEventListener('mousedown', onDown, true)
-      }, [openKey])
-
-      const load = useCallback(async (entry) => {
-        const result = await callJson(entry.status)
-        setData((prev) => ({ ...prev, [entry.key]: result }))
-      }, [])
-
-      const toggle = useCallback(
-        async (entry) => {
-          if (openKey === entry.key) {
-            setOpenKey(null)
-            return
-          }
-          setOpenKey(entry.key)
-          await load(entry)
-        },
-        [openKey, load],
-      )
-
-      const act = useCallback(
-        async (entry) => {
-          setBusy(entry.key)
-          const result = await callJson(entry.action, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          })
-          setBusy('')
-          setData((prev) => ({ ...prev, [entry.key + ':action']: result }))
-          await load(entry)
-        },
-        [load],
-      )
 
       const switchTo = useCallback(
         async (account) => {
@@ -507,6 +414,8 @@ window.__ModuleLoader__.load({
       )
 
       const accounts = cache.accounts || []
+      const shownAccounts = accounts.slice(0, 3)
+      const hiddenCount = accounts.length - shownAccounts.length
       // 以飞书实时状态为准：用户在飞书里自己切换，高亮也要跟着走。
       const liveActive = runtime && typeof runtime.active === 'string' && runtime.active ? runtime.active : ''
       const activeName = liveActive || cache.active || ''
@@ -529,23 +438,25 @@ window.__ModuleLoader__.load({
           ? '飞书未运行'
           : !runtime.windowFound
             ? '飞书在托盘，点圆圈会先唤回窗口再切换'
-            : '双击打开工作台'
+            : '点「飞书」打开工作台'
 
       return h(
         'div',
-        { style: { ...T.bar, left }, className: 'pw-topbar', 'data-pw-topbar': '1', ref: barRef },
+        { style: T.bar, className: 'pw-topbar', 'data-pw-topbar': '1' },
         h('style', {
           dangerouslySetInnerHTML: {
             // 标题栏是窗口拖动区；这条规则让整条顶栏退出拖动，否则点击会被当成拖窗口吞掉。
-            __html: '.pw-topbar,.pw-topbar *{-webkit-app-region:no-drag!important}',
+            __html: '.pw-topbar,.pw-topbar *{-webkit-app-region:no-drag!important}.pw-feishu-label:hover{color:' + C.text + '!important;text-decoration:underline;text-underline-offset:3px}.pw-feishu-label:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}@media (max-width:560px){.pw-feishu-label,.pw-feishu-sep{display:none}}',
           },
         }),
         h(
           'div',
-          { style: T.frame, title: '飞书内部账号 · ' + signalHint, onDoubleClick: () => selectMain(PANEL_KEY) },
+          { style: T.frame },
+          h('button', { type: 'button', className: 'pw-feishu-label', style: T.label, onClick: () => selectMain(PANEL_KEY) }, '飞书'),
+          h('span', { style: T.sep, className: 'pw-feishu-sep', 'aria-hidden': true }),
           accounts.length === 0
             ? h(BarButton, { label: '扫描账号', title: '还没有账号数据，点这里扫描', onClick: () => selectMain(PANEL_KEY) })
-            : accounts.map((account, index) =>
+            : shownAccounts.map((account, index) =>
                 h(AccountDot, {
                   key: account.name,
                   account,
@@ -555,36 +466,15 @@ window.__ModuleLoader__.load({
                   onClick: () => switchTo(account),
                 }),
               ),
+          hiddenCount > 0
+            ? h(BarButton, { label: '+' + hiddenCount, title: '还有 ' + hiddenCount + ' 个账号，打开工作台切换', onClick: () => selectMain(PANEL_KEY) })
+            : null,
           warn
-            ? h('span', { style: T.warn, title: signalHint })
+            ? h('span', { style: T.warn, title: signalHint, 'aria-label': signalHint }, '!')
             : null,
           notice
-            ? h('span', { style: { ...T.warn, background: C.warn, marginLeft: 2 }, title: notice })
+            ? h('span', { style: T.notice, role: 'status' }, notice)
             : null,
-        ),
-        ENTRY.map((entry) =>
-          h(
-            'div',
-            { key: entry.key, style: { position: 'relative' } },
-            h(BarButton, {
-              label: entry.label,
-              active: openKey === entry.key,
-              onClick: () => (entry.panel ? selectMain(entry.key) : toggle(entry)),
-            }),
-            openKey === entry.key && !entry.panel
-              ? h(Popover, {
-                  entry,
-                  data: data[entry.key],
-                  result: data[entry.key + ':action'],
-                  busy: busy === entry.key,
-                  onAction: () => act(entry),
-                  onOpenPanel: () => {
-                    setOpenKey(null)
-                    selectMain(entry.key)
-                  },
-                })
-              : null,
-          ),
         ),
       )
     }
@@ -619,6 +509,8 @@ window.__ModuleLoader__.load({
         {
           type: 'button',
           title,
+          className: 'pw-feishu-dot',
+          'data-active': active ? '1' : '0',
           'aria-label': '飞书账号 ' + account.name + (active ? '，当前' : ''),
           disabled: busy,
           onClick: props.onClick,
@@ -634,30 +526,6 @@ window.__ModuleLoader__.load({
           },
         },
         busy ? '·' : shortLabel(account.name),
-      )
-    }
-
-    function Popover(props) {
-      const { entry, data, result, busy, onAction, onOpenPanel } = props
-      const lines = []
-      if (!data) lines.push('读取中…')
-      else if (!data.ok) lines.push('读取失败：' + (data.error || ''))
-      else {
-        const counts = data.counts || {}
-        lines.push('待处理 ' + (counts.todo || 0) + ' · 需人工 ' + (counts.blocked || 0) + ' · 完成 ' + (counts.done || 0))
-      }
-      if (result) lines.push(result.ok ? '已执行' : '执行失败：' + (result.error || ''))
-
-      return h(
-        'div',
-        { style: T.pop },
-        lines.map((line, index) => h('div', { key: index, style: T.popLine }, line)),
-        h(
-          'div',
-          { style: T.popActions },
-          h('button', { type: 'button', style: T.small, disabled: busy, onClick: onAction }, busy ? '执行中…' : entry.actionLabel),
-          h('button', { type: 'button', style: T.small, onClick: onOpenPanel }, '打开面板'),
-        ),
       )
     }
 
@@ -778,9 +646,9 @@ window.__ModuleLoader__.load({
     const T = {
       bar: {
         position: 'fixed',
-        top: 5,
-        left: 150,
-        height: 30,
+        top: 4,
+        right: 96,
+        height: 32,
         display: 'flex',
         alignItems: 'center',
         gap: 10,
@@ -792,21 +660,34 @@ window.__ModuleLoader__.load({
       frame: {
         display: 'flex',
         alignItems: 'center',
-        gap: 9,
-        height: 30,
+        gap: 8,
+        height: 32,
         padding: '0 12px',
         boxSizing: 'border-box',
-        borderRadius: 9,
+        borderRadius: 10,
         background: C.layer1,
         border: '1px solid ' + C.border,
       },
+      label: {
+        border: 'none',
+        background: 'transparent',
+        color: C.dim,
+        height: 20,
+        padding: '0 2px',
+        fontSize: 11,
+        fontFamily: 'inherit',
+        lineHeight: 1,
+        cursor: 'pointer',
+        flex: '0 0 auto',
+      },
+      sep: { width: 1, height: 14, background: C.border, flex: '0 0 auto' },
       dot: {
         width: 28,
         height: 20,
         borderRadius: 999,
         border: '1.3px solid',
         background: 'transparent',
-        fontSize: 9.5,
+        fontSize: 11,
         fontWeight: 600,
         cursor: 'pointer',
         display: 'inline-flex',
@@ -819,7 +700,27 @@ window.__ModuleLoader__.load({
         flex: '0 0 auto',
         transition: 'transform 100ms ease, background 100ms ease',
       },
-      warn: { width: 6, height: 6, borderRadius: '50%', background: C.err, marginLeft: 3, flex: '0 0 auto' },
+      warn: {
+        width: 14,
+        height: 14,
+        borderRadius: 999,
+        background: C.err,
+        color: '#fff',
+        fontSize: 10,
+        lineHeight: '14px',
+        textAlign: 'center',
+        fontWeight: 600,
+        marginLeft: 2,
+        flex: '0 0 auto',
+      },
+      notice: {
+        fontSize: 11,
+        color: C.err,
+        maxWidth: 180,
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+      },
       btn: {
         border: 'none',
         background: 'transparent',
@@ -832,30 +733,6 @@ window.__ModuleLoader__.load({
         lineHeight: 1.4,
         transition: 'background 100ms ease, color 100ms ease',
       },
-      small: {
-        border: '1px solid ' + C.borderStrong,
-        background: C.base,
-        color: C.text,
-        borderRadius: 6,
-        padding: '3px 9px',
-        fontSize: 11,
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-      },
-      pop: {
-        position: 'absolute',
-        top: 34,
-        left: 0,
-        zIndex: 60,
-        minWidth: 224,
-        background: C.layer1,
-        border: '1px solid ' + C.borderStrong,
-        borderRadius: 10,
-        boxShadow: '0 12px 32px rgba(0,0,0,0.18)',
-        padding: 10,
-      },
-      popLine: { fontSize: 11.5, color: C.text, marginBottom: 4, whiteSpace: 'nowrap' },
-      popActions: { display: 'flex', gap: 6, marginTop: 6 },
     }
 
     return {
@@ -881,6 +758,7 @@ window.__ModuleLoader__.load({
           ctx.slots.register({ name: 'shell.overlay', id: 'personal-workspace-topbar', order: 5 }, () => h(TopBar, { layout, getLayout })),
         )
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, () => h(Workbench)))
+        ctx.slots.inject('workspace.nav.entry', () => ctx.slots.register({ name: 'workspace.nav.entry', id: PANEL_KEY, order: 70, label: '工作台' }, () => null))
       },
     }
   },

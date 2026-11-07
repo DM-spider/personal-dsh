@@ -1,6 +1,6 @@
 {
   "name": "@local/plugin-daily-report",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "Daily, weekly and monthly work reports from local agent sessions, with configurable sources and outputs",

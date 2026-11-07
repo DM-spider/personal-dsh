@@ -1,0 +1,3 @@
+- insert:
+    - id: workspace-nav
+      name: '@local/plugin-workspace-nav'

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace navigation",
+    "description": "Title-bar entries for workspace panels; every panel plugin registers its own entry."
+  }
+}

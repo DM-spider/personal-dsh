@@ -1,6 +1,6 @@
 {
   "name": "@local/plugin-archive",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Document archive plugin: copy downloaded documents into project folders",
