@@ -620,7 +620,8 @@ window.__ModuleLoader__.load({
               '.pw-rep-note-actions{opacity:0;transition:opacity 120ms ease}',
               '.pw-rep-note:hover .pw-rep-note-actions,.pw-rep-note:focus-within .pw-rep-note-actions{opacity:1}',
               '@media(hover:none){.pw-rep-note-actions{opacity:1}}',
-              '.pw-rep-add-note:hover{background:' + C.layer1 + ';color:' + C.text + '}',
+              '.pw-rep-icon-btn:hover:not(:disabled){background:' + C.layer1 + ';color:' + C.text + '}',
+              '.pw-rep-icon-btn:disabled{opacity:.4;cursor:default}',
               '.pw-rep-rail{flex:0 0 300px;align-self:stretch;max-height:560px;overflow:auto;min-width:0;border-left:1px solid ' + C.border + ';padding-left:16px}',
               '@container (max-width:840px){.pw-rep-body{flex-direction:column;align-items:stretch}.pw-rep-rail{flex:0 0 auto;width:auto;max-height:none;border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
               '.pw-rep-annotations textarea:focus{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
@@ -733,6 +734,14 @@ window.__ModuleLoader__.load({
                         h('div', { style: S.annotationsHead },
                           h('span', null, '批注'),
                           annotations.length > 0 ? h('span', { style: S.annotationCount }, annotations.length) : null,
+                          h('button', {
+                            type: 'button',
+                            className: 'pw-rep-icon-btn',
+                            style: S.annotationAddIcon,
+                            'aria-label': '整体批注',
+                            disabled: annotationOpen || annotationBusy,
+                            onClick: startOverall,
+                          }, '＋'),
                         ),
                         annotationOpen && annotationDraft
                           ? h('div', { style: S.annotationComposer, ref: composerRef },
@@ -773,7 +782,7 @@ window.__ModuleLoader__.load({
                               ? null
                               : h('div', { style: S.annotationEmpty },
                                   h('div', null, '还没有批注'),
-                                  h('div', { style: S.annotationEmptyHint }, '选中正文里的文字，点浮出的「批注」'),
+                                  h('div', { style: S.annotationEmptyHint }, '选中文字点「批注」，整体意见点右上角 ＋'),
                                 ))
                           : h('div', { style: S.annotationList },
                               visibleAnnotations.map((item) => h('div', { key: item.id, style: S.annotationItem, className: 'pw-rep-note' },
@@ -817,9 +826,6 @@ window.__ModuleLoader__.load({
                             ),
                         oldAnnotationCount > 0
                           ? h('button', { type: 'button', className: 'pw-rep-link', style: { marginTop: 8 }, onClick: () => setShowOldAnnotations(!showOldAnnotations) }, showOldAnnotations ? '收起上一版 ' + oldAnnotationCount + ' 条' : '显示上一版 ' + oldAnnotationCount + ' 条')
-                          : null,
-                        !annotationOpen
-                          ? h('button', { type: 'button', style: S.annotationAddNote, className: 'pw-rep-add-note', onClick: startOverall }, '＋ 整体批注')
                           : null,
                       ),
                     )
@@ -948,7 +954,7 @@ window.__ModuleLoader__.load({
       annotationNote: { fontSize: 13, color: C.text, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
       annotationMeta: { display: 'flex', alignItems: 'center', gap: 10, fontSize: 11, color: C.faint },
       annotationTag: { fontSize: 10, color: C.dim, background: C.layer2, borderRadius: 999, padding: '1px 6px', lineHeight: '16px' },
-      annotationAddNote: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', marginTop: 10, padding: '8px 6px', border: 'none', background: 'transparent', color: C.dim, fontSize: 12, fontFamily: 'inherit', cursor: 'pointer', textAlign: 'left', borderRadius: 8 },
+      annotationAddIcon: { marginLeft: 'auto', width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: 'none', borderRadius: 6, background: 'transparent', color: C.dim, fontSize: 14, lineHeight: 1, cursor: 'pointer', fontFamily: 'inherit' },
       doc: { fontSize: 13, lineHeight: 1.78, color: C.text, wordBreak: 'break-word', overflowWrap: 'anywhere' },
       docH1: { fontSize: 21, lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em', marginBottom: 14 },
       docH2: { fontSize: 17, lineHeight: 1.5, fontWeight: 650, color: C.text, marginTop: 28, marginBottom: 10 },
