@@ -19,6 +19,10 @@ window.__ModuleLoader__.load({
       { key: 'monthly', label: '月报' },
     ]
     const DEFAULT_CRONS = { daily: '30 19 * * *', weekly: '0 1 * * 1', monthly: '0 1 1 * *' }
+    const ANNOTATION_NOTE_LIMIT = 2000
+    const ANNOTATION_QUOTE_LIMIT = 600
+    const ANNOTATION_BLOCK_LIMIT = 800
+    const PREVIEW_HEIGHT = 560
 
     const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', workbuddy: 'WorkBuddy', sync: '同步会话仓库' }
 
@@ -282,12 +286,12 @@ window.__ModuleLoader__.load({
         const anchor = selection.anchorNode
         const focus = selection.focusNode
         if (!anchor || !focus || !root.contains(anchor) || !root.contains(focus)) return
-        const quote = selection.toString().replace(/\s+/g, ' ').trim().slice(0, 600)
+        const quote = selection.toString().replace(/\s+/g, ' ').trim().slice(0, ANNOTATION_QUOTE_LIMIT)
         if (!quote) return
         let block = anchor.nodeType === 3 ? anchor.parentElement : anchor
         const container = docRootOf(root)
         while (block && block.parentElement && block.parentElement !== container) block = block.parentElement
-        const blockText = block && block !== container ? String(block.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 800) : ''
+        const blockText = block && block !== container ? String(block.textContent || '').replace(/\s+/g, ' ').trim().slice(0, ANNOTATION_BLOCK_LIMIT) : ''
         const range = selection.getRangeAt(0)
         const rect = range.getBoundingClientRect()
         const wrap = root.parentElement
@@ -614,7 +618,6 @@ window.__ModuleLoader__.load({
               '.pw-rep-nav[disabled]{color:' + C.borderStrong + ';cursor:default;background:transparent}',
               '.pw-rep-body{display:flex;align-items:flex-start;gap:16px;min-width:0}',
               '.pw-rep-preview-wrap{position:relative;flex:1 1 auto;min-width:0}',
-              '.pw-rep-preview{min-width:0}',
               '.pw-rep-comment-pop{position:absolute;z-index:3;height:26px;padding:0 10px;border:1px solid ' + C.border + ';border-radius:6px;background:' + C.base + ';color:' + C.text + ';font-size:12px;font-family:inherit;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.12)}',
               '.pw-rep-comment-pop:hover{border-color:' + C.borderStrong + '}',
               '.pw-rep-note-actions{opacity:0;transition:opacity 120ms ease}',
@@ -622,7 +625,7 @@ window.__ModuleLoader__.load({
               '@media(hover:none){.pw-rep-note-actions{opacity:1}}',
               '.pw-rep-icon-btn:hover:not(:disabled){background:' + C.layer1 + ';color:' + C.text + '}',
               '.pw-rep-icon-btn:disabled{opacity:.4;cursor:default}',
-              '.pw-rep-rail{flex:0 0 300px;align-self:stretch;max-height:560px;overflow:auto;min-width:0;border-left:1px solid ' + C.border + ';padding-left:16px}',
+              '.pw-rep-rail{flex:0 0 300px;align-self:stretch;max-height:' + PREVIEW_HEIGHT + 'px;overflow:auto;min-width:0;border-left:1px solid ' + C.border + ';padding-left:16px}',
               '@container (max-width:840px){.pw-rep-body{flex-direction:column;align-items:stretch}.pw-rep-rail{flex:0 0 auto;width:auto;max-height:none;border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
               '.pw-rep-annotations textarea:focus{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         ].join('\n')),
@@ -758,7 +761,7 @@ window.__ModuleLoader__.load({
                                 style: S.annotationInput,
                                 value: annotationNote,
                                 placeholder: annotationDraft.kind === 'overall' ? '这一期整体哪里不对，希望改成什么？' : '这句话哪里不对，希望改成什么？',
-                                maxLength: 2000,
+                                maxLength: ANNOTATION_NOTE_LIMIT,
                                 autoFocus: true,
                                 onChange: (event) => setAnnotationNote(event.target.value),
                                 onKeyDown: (event) => {
@@ -794,7 +797,7 @@ window.__ModuleLoader__.load({
                                       h('textarea', {
                                         style: { ...S.annotationInput, minHeight: 56 },
                                         value: annotationEditing.note,
-                                        maxLength: 2000,
+                                        maxLength: ANNOTATION_NOTE_LIMIT,
                                         autoFocus: true,
                                         onChange: (event) => setAnnotationEditing({ id: item.id, note: event.target.value }),
                                         onKeyDown: (event) => {
@@ -935,7 +938,7 @@ window.__ModuleLoader__.load({
       fileRow: { display: 'flex', alignItems: 'center', gap: '4px 16px', flexWrap: 'wrap' },
       fileActions: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, flex: '0 0 auto' },
       filePath: { flex: '1 1 320px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
-      preview: { maxHeight: 560, overflow: 'auto', borderRadius: 10, background: C.layer1, padding: 20 },
+      preview: { maxHeight: PREVIEW_HEIGHT, overflow: 'auto', borderRadius: 10, background: C.layer1, padding: 20 },
       annotationsHead: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: C.dim, marginBottom: 10 },
       annotationCount: { fontSize: 11, color: C.dim, background: C.layer2, borderRadius: 999, padding: '1px 7px', lineHeight: '18px' },
       annotationComposer: { padding: 12, borderRadius: 10, background: C.base, border: '1px solid ' + C.border, boxShadow: '0 6px 18px rgba(0,0,0,0.08)', marginBottom: 12 },

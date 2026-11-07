@@ -1010,27 +1010,39 @@ async function readAnnotations(cfg, scope, period, key) {
   return { ok: true, file, draft: { name: draft.name, sha: draft.sha }, items }
 }
 
+/** 批注正文的统一校验：去回车、去首尾空白，空或超长返回 null。 */
+function normalizeNote(value) {
+  const note = String(value || '').replace(/\r/g, '').trim()
+  return note && note.length <= ANNOTATION_NOTE_LIMIT ? note : null
+}
+
 function annotationPayload(body, kind) {
-  const note = String(body.note || '').replace(/\r/g, '').trim()
-  if (!note || note.length > ANNOTATION_NOTE_LIMIT) return { ok: false, save: false, error: 'bad-note', message: '批注不能为空，且不超过 2000 字' }
+  const note = normalizeNote(body.note)
+  if (!note) return { ok: false, error: 'bad-note', message: '批注不能为空，且不超过 2000 字' }
   if (kind === 'overall') return { value: { kind, quote: '', blockText: '', heading: '', note } }
   const quote = normalizeForMatch(body.quote).slice(0, ANNOTATION_QUOTE_LIMIT)
-  if (!quote) return { ok: false, save: false, error: 'bad-quote', message: '句级批注需要先选中一段文字' }
+  if (!quote) return { ok: false, error: 'bad-quote', message: '句级批注需要先选中一段文字' }
   const blockText = normalizeForMatch(body.blockText).slice(0, ANNOTATION_BLOCK_LIMIT)
   const heading = String(body.heading || '').replace(/\s+/g, ' ').trim().slice(0, 120)
   return { value: { kind, quote, blockText, heading, note } }
 }
 
-async function createAnnotation(cfg, body) {
-  const scope = pickScope(body.scope)
+/** 三个批注写接口共用的目标解析：空间、周期、期间和文件位置。 */
+function annotationTarget(cfg, body) {
   const period = pickPeriod(body.period)
+  const scope = pickScope(body.scope)
   const key = pickKey(period, body.key)
+  return { scope, period, key, file: annotationFile(cfg, scope, period, key) }
+}
+
+async function createAnnotation(cfg, body) {
+  const target = annotationTarget(cfg, body)
   const kind = body.kind === 'overall' ? 'overall' : 'inline'
   const payload = annotationPayload(body, kind)
   if (payload.ok === false) return payload
-  const draft = await currentDraft(cfg, scope, period, key)
+  const draft = await currentDraft(cfg, target.scope, target.period, target.key)
   if (!draft.name) return { ok: false, error: 'no-report', message: '这一期还没有报告，先生成再批注。' }
-  const file = annotationFile(cfg, scope, period, key)
+  if (!target.file) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
   const meta = await loadJson(join(draft.dir, 'meta.json'), null)
   const now = new Date().toISOString()
   const item = {
@@ -1043,7 +1055,7 @@ async function createAnnotation(cfg, body) {
     updatedAt: now,
     status: 'open',
   }
-  const outcome = await updateAnnotationFile(file, scope, period, key, (doc) => {
+  const outcome = await updateAnnotationFile(target.file, target.scope, target.period, target.key, (doc) => {
     if (doc.items.length >= ANNOTATION_LIMIT) return { ok: false, save: false, error: 'too-many', message: '这一期的批注太多了，先整理一批再写' }
     doc.items.push(item)
     return { item }
@@ -1053,18 +1065,15 @@ async function createAnnotation(cfg, body) {
 }
 
 async function editAnnotation(cfg, body) {
-  const scope = pickScope(body.scope)
-  const period = pickPeriod(body.period)
-  const key = pickKey(period, body.key)
+  const target = annotationTarget(cfg, body)
   const id = String(body.id || '')
-  const file = annotationFile(cfg, scope, period, key)
-  if (!file) return { ok: false, error: 'no-report' }
-  const outcome = await updateAnnotationFile(file, scope, period, key, (doc) => {
+  if (!target.file) return { ok: false, error: 'no-report' }
+  const outcome = await updateAnnotationFile(target.file, target.scope, target.period, target.key, (doc) => {
     const item = doc.items.find((row) => row.id === id)
     if (!item) return { ok: false, save: false, error: 'not-found' }
     if (body.note !== undefined) {
-      const note = String(body.note || '').replace(/\r/g, '').trim()
-      if (!note || note.length > ANNOTATION_NOTE_LIMIT) return { ok: false, save: false, error: 'bad-note', message: '批注不能为空，且不超过 2000 字' }
+      const note = normalizeNote(body.note)
+      if (!note) return { ok: false, save: false, error: 'bad-note', message: '批注不能为空，且不超过 2000 字' }
       item.note = note
     }
     if (body.status !== undefined) {
@@ -1079,13 +1088,10 @@ async function editAnnotation(cfg, body) {
 }
 
 async function removeAnnotation(cfg, body) {
-  const scope = pickScope(body.scope)
-  const period = pickPeriod(body.period)
-  const key = pickKey(period, body.key)
+  const target = annotationTarget(cfg, body)
   const id = String(body.id || '')
-  const file = annotationFile(cfg, scope, period, key)
-  if (!file) return { ok: false, error: 'no-report' }
-  const outcome = await updateAnnotationFile(file, scope, period, key, (doc) => {
+  if (!target.file) return { ok: false, error: 'no-report' }
+  const outcome = await updateAnnotationFile(target.file, target.scope, target.period, target.key, (doc) => {
     const index = doc.items.findIndex((row) => row.id === id)
     if (index < 0) return { ok: false, save: false, error: 'not-found' }
     doc.items.splice(index, 1)
