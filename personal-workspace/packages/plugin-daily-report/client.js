@@ -246,7 +246,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [loading, setLoading] = useState(true)
       const [note, setNote] = useState(null)
-      const [preview, setPreview] = useState(true)
+      const [preview, setPreview] = useState(false)
       const [newSource, setNewSource] = useState('')
       const [newOutput, setNewOutput] = useState('')
       const [newProject, setNewProject] = useState('')

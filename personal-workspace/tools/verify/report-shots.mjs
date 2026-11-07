@@ -202,6 +202,7 @@ try {
   // 长正文滚动时批注栏吸附
   await page.setViewportSize({ width: 1440, height: 900 })
   await mount()
+  await ensurePreview()
   await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 520 })
   await page.waitForTimeout(120)
   await page.screenshot({ path: join(output, 'scrolled-1440.png') })

@@ -217,9 +217,13 @@ try {
     assert.equal(await page.getByText('新增消息', { exact: true }).count(), 0)
     await page.screenshot({ path: join(output, 'session-collector.png'), fullPage: true })
   })
-  await check('report opens on the document, keeps it in the page scroll, and shows the editor in view on narrow windows', async () => {
+  await check('report starts collapsed, opens on the document, and shows the editor in view on narrow windows', async () => {
     await page.setViewportSize({ width: 1440, height: 980 })
     await mount('daily-report')
+    await page.getByRole('button', { name: '预览', exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 0, 'preview starts collapsed')
+    assert.equal(await page.locator('.pw-rep-doc').count(), 0, 'document is hidden by default')
+    await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
     assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
     assert.equal(await page.locator('.pw-rep-preview').evaluate(node => node.scrollHeight <= node.clientHeight + 1), true, 'document has no nested scroll')
@@ -251,6 +255,7 @@ try {
     }))
     await mount('archive')
     await mount('daily-report')
+    await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
     await page.locator('.pw-rep-note').first().waitFor()
     await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 520 })
@@ -291,6 +296,7 @@ try {
     }]
     await mount('archive')
     await mount('daily-report')
+    await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-note').first().waitFor()
     await page.locator('.pw-rep-note').first().locator('button').first().click()
     await page.waitForTimeout(120)
@@ -400,6 +406,8 @@ try {
   await check('slow report switches retain the current content until the new selection is ready', async () => {
     await mount('daily-report')
     await ready()
+    await page.getByRole('button', { name: '预览', exact: true }).click()
+    await page.locator('.pw-rep-doc').waitFor()
     const before = await page.locator('.pw-record').boundingBox()
     const hold = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('scope') === 'study')
     await page.getByRole('button', { name: '学习', exact: true }).click()
@@ -470,6 +478,8 @@ try {
     await mount('archive')
     await mount('daily-report')
     await ready()
+    await page.getByRole('button', { name: '预览', exact: true }).click()
+    await page.locator('.pw-rep-doc').waitFor()
     const before = await page.locator('.pw-record').boundingBox()
     const generation = holdAPI('/report/generate')
     await page.getByRole('button', { name: '立即生成', exact: true }).click()
