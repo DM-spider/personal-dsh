@@ -93,6 +93,21 @@ window.__ModuleLoader__.load({
       return Number.isFinite(time) ? when(time) : ''
     }
 
+    /** 批注输入框：Enter 保存、Shift+Enter 换行、Esc 取消；输入法组合期间不提交。 */
+    function noteKeyDown(event, ready, save, cancel) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        cancel()
+        return
+      }
+      if (event.key !== 'Enter' || event.shiftKey) return
+      const native = event.nativeEvent
+      if (native && (native.isComposing || native.keyCode === 229)) return
+      if (!ready) return
+      event.preventDefault()
+      save()
+    }
+
     /** 从选区往前找最近的二级/三级标题，作为批注所在章节。 */
     function headingOf(node, root) {
       if (!node || !root) return ''
@@ -764,17 +779,10 @@ window.__ModuleLoader__.load({
                                 maxLength: ANNOTATION_NOTE_LIMIT,
                                 autoFocus: true,
                                 onChange: (event) => setAnnotationNote(event.target.value),
-                                onKeyDown: (event) => {
-                                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                                    event.preventDefault()
-                                    saveAnnotation()
-                                  } else if (event.key === 'Escape') {
-                                    cancelAnnotation()
-                                  }
-                                },
+                                onKeyDown: (event) => noteKeyDown(event, Boolean(annotationNote.trim()), saveAnnotation, cancelAnnotation),
                               }),
                               h('div', { style: S.annotationActions },
-                                h('span', { style: S.annotationHint }, 'Ctrl+Enter 保存'),
+                                h('span', { style: S.annotationHint }, 'Enter 保存，Shift+Enter 换行'),
                                 h('button', { type: 'button', className: 'pw-rep-link', onClick: cancelAnnotation }, '取消'),
                                 h('button', { type: 'button', style: S.ghost, disabled: annotationBusy || !annotationNote.trim(), onClick: saveAnnotation }, annotationBusy ? '保存中…' : '保存'),
                               ),
@@ -800,14 +808,7 @@ window.__ModuleLoader__.load({
                                         maxLength: ANNOTATION_NOTE_LIMIT,
                                         autoFocus: true,
                                         onChange: (event) => setAnnotationEditing({ id: item.id, note: event.target.value }),
-                                        onKeyDown: (event) => {
-                                          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                                            event.preventDefault()
-                                            saveAnnotationEdit()
-                                          } else if (event.key === 'Escape') {
-                                            setAnnotationEditing(null)
-                                          }
-                                        },
+                                        onKeyDown: (event) => noteKeyDown(event, Boolean(annotationEditing.note.trim()), saveAnnotationEdit, () => setAnnotationEditing(null)),
                                       }),
                                       h('div', { style: S.annotationActions },
                                         h('button', { type: 'button', style: S.ghost, onClick: () => setAnnotationEditing(null) }, '取消'),
