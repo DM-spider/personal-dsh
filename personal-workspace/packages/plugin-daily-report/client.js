@@ -596,6 +596,10 @@ window.__ModuleLoader__.load({
               '.pw-rep-nav{border:none;background:transparent;color:' + C.dim + ';width:28px;height:34px;line-height:1;font-size:14px;cursor:pointer;padding:0;border-radius:6px;font-family:inherit}',
               '.pw-rep-nav:hover{background:' + C.layer2 + ';color:' + C.text + '}',
               '.pw-rep-nav[disabled]{color:' + C.borderStrong + ';cursor:default;background:transparent}',
+              '.pw-rep-body{display:flex;align-items:flex-start;gap:16px;min-width:0}',
+              '.pw-rep-preview{flex:1 1 auto;min-width:0}',
+              '.pw-rep-rail{flex:0 0 300px;align-self:stretch;max-height:560px;overflow:auto;min-width:0;border-left:1px solid ' + C.border + ';padding-left:16px}',
+              '@container (max-width:840px){.pw-rep-body{flex-direction:column;align-items:stretch}.pw-rep-rail{flex:0 0 auto;width:auto;max-height:none;border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
               '.pw-rep-annotations textarea:focus{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         ].join('\n')),
         h(
@@ -682,15 +686,15 @@ window.__ModuleLoader__.load({
                     )
                   : null,
                 preview && hasReport && status.text
-                  ? h('div', {
-                      style: S.preview,
-                      ref: previewRef,
-                      onMouseUp: captureSelection,
-                      onKeyUp: captureSelection,
-                    }, h(Doc, { text: status.text }))
-                  : null,
-                preview && hasReport
-                  ? h('div', { style: S.annotations, className: 'pw-rep-annotations' },
+                  ? h('div', { className: 'pw-rep-body' },
+                      h('div', {
+                        style: S.preview,
+                        className: 'pw-rep-preview',
+                        ref: previewRef,
+                        onMouseUp: captureSelection,
+                        onKeyUp: captureSelection,
+                      }, h(Doc, { text: status.text })),
+                      h('div', { className: 'pw-rep-rail pw-rep-annotations' },
                       h('div', { style: S.annotationsHead },
                         h('span', null, annotations.length > 0 ? '批注 ' + annotations.length : '批注'),
                         h('button', { type: 'button', className: 'pw-rep-link', style: { marginLeft: 'auto' }, disabled: annotationBusy, onClick: startOverall }, '整体批注'),
@@ -774,6 +778,7 @@ window.__ModuleLoader__.load({
                               ? h('button', { type: 'button', className: 'pw-rep-link', style: { marginTop: 8 }, onClick: () => setShowOldAnnotations(!showOldAnnotations) }, showOldAnnotations ? '收起上一版 ' + oldAnnotationCount + ' 条' : '显示上一版 ' + oldAnnotationCount + ' 条')
                               : null,
                           ),
+                      ),
                     )
                   : null,
               ],
@@ -882,7 +887,6 @@ window.__ModuleLoader__.load({
       fileActions: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, flex: '0 0 auto' },
       filePath: { flex: '1 1 320px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
       preview: { maxHeight: 560, overflow: 'auto', borderRadius: 10, background: C.layer1, padding: 20 },
-      annotations: { marginTop: 14, borderTop: '1px solid ' + C.border, paddingTop: 12 },
       annotationsHead: { display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: C.dim, marginBottom: 8 },
       annotationBar: { display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', borderRadius: 8, background: C.layer1, marginBottom: 10 },
       annotationBarText: { flex: 1, minWidth: 0, fontSize: 12, color: C.dim, lineHeight: 1.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
