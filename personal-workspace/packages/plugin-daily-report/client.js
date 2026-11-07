@@ -205,7 +205,8 @@ window.__ModuleLoader__.load({
       const [showOldAnnotations, setShowOldAnnotations] = useState(false)
       const [selectionPop, setSelectionPop] = useState(null)
       const previewRef = useRef(null)
-      const composerRef = useRef(null)
+      const railRef = useRef(null)
+      const scrollRailRef = useRef(false)
       const alive = useRef(true)
       const requested = useRef({ scope: 'work', period: 'daily', key: null })
       const displayed = useRef(requested.current)
@@ -381,6 +382,7 @@ window.__ModuleLoader__.load({
             return
           }
           say('ok', '批注已保存')
+          scrollRailRef.current = true
           cancelAnnotation()
           await loadAnnotations()
           if (draft.quote) flashQuote(draft.quote)
@@ -448,10 +450,18 @@ window.__ModuleLoader__.load({
         loadAnnotations()
       }, [preview, loadAnnotations, status && status.sha])
 
+      // 新批注追加在列表末尾，保存后把批注栏滚到底，避免它出现在视口外。
+      useEffect(() => {
+        if (!scrollRailRef.current) return
+        scrollRailRef.current = false
+        const node = railRef.current
+        if (node) node.scrollTop = node.scrollHeight
+      }, [annotations])
+
       useEffect(() => {
         if (!annotationOpen) return
-        const node = composerRef.current
-        if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        const rail = railRef.current
+        if (rail) rail.scrollTop = rail.scrollHeight
       }, [annotationOpen])
 
       // 选区没了，浮出的「批注」按钮也应该跟着消失。
@@ -794,7 +804,7 @@ window.__ModuleLoader__.load({
                             }, '批注')
                           : null,
                       ),
-                      h('div', { className: 'pw-rep-rail pw-rep-annotations' },
+                      h('div', { className: 'pw-rep-rail pw-rep-annotations', ref: railRef },
                         h('div', { style: S.annotationsHead },
                           h('span', null, '批注'),
                           annotations.length > 0 ? h('span', { style: S.annotationCount }, annotations.length) : null,
@@ -807,36 +817,6 @@ window.__ModuleLoader__.load({
                             onClick: startOverall,
                           }, '＋'),
                         ),
-                        annotationOpen && annotationDraft
-                          ? h('div', { style: S.annotationComposer, ref: composerRef },
-                              annotationDraft.kind === 'inline'
-                                ? h('div', { style: S.annotationComposerQuote },
-                                    h('span', { style: S.annotationComposerQuoteText }, annotationDraft.quote),
-                                    h('button', { type: 'button', className: 'pw-rep-link', 'aria-label': '取消批注', onClick: cancelAnnotation }, '×'),
-                                  )
-                                : h('div', { style: S.annotationComposerHead },
-                                    h('span', null, '整体批注'),
-                                    h('button', { type: 'button', className: 'pw-rep-link', 'aria-label': '取消批注', onClick: cancelAnnotation }, '×'),
-                                  ),
-                              h('textarea', {
-                                style: S.annotationInput,
-                                rows: 2,
-                                value: annotationNote,
-                                'aria-label': annotationDraft.kind === 'overall' ? '整体批注内容' : '批注内容',
-                                placeholder: annotationDraft.kind === 'overall' ? '这一期整体哪里不对，希望改成什么？' : '这句话哪里不对，希望改成什么？',
-                                maxLength: ANNOTATION_NOTE_LIMIT,
-                                autoFocus: true,
-                                onChange: (event) => { setAnnotationError(null); setAnnotationNote(event.target.value) },
-                                onKeyDown: (event) => noteKeyDown(event, Boolean(annotationNote.trim()), saveAnnotation, cancelAnnotation),
-                              }),
-                              annotationError ? h('div', { role: 'alert', style: S.annotationError }, annotationError) : null,
-                              h('div', { style: S.annotationActions },
-                                h('span', { style: S.annotationHint }, 'Enter 保存，Shift+Enter 换行'),
-                                h('button', { type: 'button', style: S.annotationCancel, className: 'pw-rep-cancel', onClick: cancelAnnotation }, '取消'),
-                                h('button', { type: 'button', style: S.annotationSave, className: 'pw-rep-note-save', disabled: annotationBusy || !annotationNote.trim(), onClick: saveAnnotation }, annotationBusy ? '保存中…' : '保存'),
-                              ),
-                            )
-                          : null,
                         annotations.length === 0
                           ? (annotationOpen
                               ? null
@@ -884,6 +864,36 @@ window.__ModuleLoader__.load({
                             ),
                         oldAnnotationCount > 0
                           ? h('button', { type: 'button', className: 'pw-rep-link', style: { marginTop: 8 }, onClick: () => setShowOldAnnotations(!showOldAnnotations) }, showOldAnnotations ? '收起上一版 ' + oldAnnotationCount + ' 条' : '显示上一版 ' + oldAnnotationCount + ' 条')
+                          : null,
+                        annotationOpen && annotationDraft
+                          ? h('div', { style: S.annotationComposer },
+                              annotationDraft.kind === 'inline'
+                                ? h('div', { style: S.annotationComposerQuote },
+                                    h('span', { style: S.annotationComposerQuoteText }, annotationDraft.quote),
+                                    h('button', { type: 'button', className: 'pw-rep-link', 'aria-label': '取消批注', onClick: cancelAnnotation }, '×'),
+                                  )
+                                : h('div', { style: S.annotationComposerHead },
+                                    h('span', null, '整体批注'),
+                                    h('button', { type: 'button', className: 'pw-rep-link', 'aria-label': '取消批注', onClick: cancelAnnotation }, '×'),
+                                  ),
+                              h('textarea', {
+                                style: S.annotationInput,
+                                rows: 2,
+                                value: annotationNote,
+                                'aria-label': annotationDraft.kind === 'overall' ? '整体批注内容' : '批注内容',
+                                placeholder: annotationDraft.kind === 'overall' ? '这一期整体哪里不对，希望改成什么？' : '这句话哪里不对，希望改成什么？',
+                                maxLength: ANNOTATION_NOTE_LIMIT,
+                                autoFocus: true,
+                                onChange: (event) => { setAnnotationError(null); setAnnotationNote(event.target.value) },
+                                onKeyDown: (event) => noteKeyDown(event, Boolean(annotationNote.trim()), saveAnnotation, cancelAnnotation),
+                              }),
+                              annotationError ? h('div', { role: 'alert', style: S.annotationError }, annotationError) : null,
+                              h('div', { style: S.annotationActions },
+                                h('span', { style: S.annotationHint }, 'Enter 保存，Shift+Enter 换行'),
+                                h('button', { type: 'button', style: S.annotationCancel, className: 'pw-rep-cancel', onClick: cancelAnnotation }, '取消'),
+                                h('button', { type: 'button', style: S.annotationSave, className: 'pw-rep-note-save', disabled: annotationBusy || !annotationNote.trim(), onClick: saveAnnotation }, annotationBusy ? '保存中…' : '保存'),
+                              ),
+                            )
                           : null,
                       ),
                     )
@@ -996,7 +1006,7 @@ window.__ModuleLoader__.load({
       preview: { maxHeight: PREVIEW_HEIGHT, overflow: 'auto', overscrollBehavior: 'contain', borderRadius: 10, background: C.layer1, padding: 20 },
       annotationsHead: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: C.dim, marginBottom: 10 },
       annotationCount: { fontSize: 11, color: C.text, background: C.layer2, borderRadius: 999, padding: '1px 7px', lineHeight: '18px' },
-      annotationComposer: { padding: 12, borderRadius: 10, background: C.base, border: '1px solid ' + C.border, boxShadow: '0 1px 2px rgba(0,0,0,0.05), 0 8px 24px rgba(0,0,0,0.10)', marginBottom: 12 },
+      annotationComposer: { padding: 12, borderRadius: 10, background: C.base, border: '1px solid ' + C.border, boxShadow: '0 1px 2px rgba(0,0,0,0.05), 0 8px 24px rgba(0,0,0,0.10)', marginTop: 12 },
       annotationComposerQuote: { display: 'flex', alignItems: 'flex-start', gap: 8, paddingLeft: 8, borderLeft: '2px solid ' + C.borderStrong, marginBottom: 8 },
       annotationComposerQuoteText: { flex: 1, minWidth: 0, fontSize: 12, color: C.dim, lineHeight: 1.6, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' },
       annotationComposerHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, fontSize: 12, color: C.dim },
