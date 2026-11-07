@@ -79,6 +79,12 @@ async function main() {
     record('报告 · /status ' + period, ok, ok ? 'hasReport=' + report.json.hasReport + ' drafts=' + report.json.drafts.length : 'HTTP ' + report.status)
   }
 
+  // 4b) 报告批注：空列表也要返回数组和当前稿信息
+  const annotations = await call('GET', '/report/annotations?scope=work&period=weekly')
+  const annotationsOk = annotations.status === 200 && annotations.json && annotations.json.ok === true && Array.isArray(annotations.json.items)
+  record('报告 · /annotations weekly', annotationsOk,
+    annotationsOk ? 'items=' + annotations.json.items.length + ' draft=' + ((annotations.json.draft && annotations.json.draft.name) || '无') : 'HTTP ' + annotations.status + ' ' + annotations.text.slice(0, 120))
+
   // 5) 自进化：状态接口
   const evolution = await call('GET', '/evolution/status')
   const evolutionOk = evolution.status === 200 && evolution.json && evolution.json.ok === true && Array.isArray(evolution.json.items)

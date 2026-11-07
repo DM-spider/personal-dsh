@@ -13,7 +13,7 @@
  *  - 自动续跑、运行时上下文这类注入消息不算用户请求，不能进正文；
  *  - 手改过的稿子不覆盖，另存新版本。
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -28,9 +28,15 @@ import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.3.1'
+const VERSION = '0.4.0'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
+
+// 批注：单期条数、单条长度。够用即可，超了让人先整理。
+const ANNOTATION_LIMIT = 200
+const ANNOTATION_NOTE_LIMIT = 2000
+const ANNOTATION_QUOTE_LIMIT = 600
+const ANNOTATION_BLOCK_LIMIT = 800
 const TZ = 'Asia/Shanghai'
 const DAY = 86_400_000
 const MAX_TURNS_PER_SESSION = 400
@@ -922,16 +928,181 @@ async function writeReport(cfg, scope, period, key, text, meta) {
   return primaryName
 }
 
+/** 当前展示的稿子：指定文件优先，其次 current.json，最后按修改时间取最新。 */
+async function currentDraft(cfg, scope, period, key, file) {
+  const primary = cfg.outputs[0] || null
+  const dir = primary ? reportDir(primary, scope, period, key) : null
+  if (!dir) return { dir: null, drafts: [], name: null, text: null, sha: null }
+  const drafts = await listDrafts(dir)
+  if (drafts.length === 0) return { dir, drafts, name: null, text: null, sha: null }
+  const saved = await loadJson(join(dir, 'current.json'), null)
+  let name = file && drafts.some((item) => item.name === file) ? file : null
+  if (!name && saved && drafts.some((item) => item.name === saved.current)) name = saved.current
+  if (!name) name = drafts[0].name
+  const text = await readFile(join(dir, name), 'utf8').catch(() => null)
+  if (text === null) return { dir, drafts, name: null, text: null, sha: null }
+  return { dir, drafts, name, text, sha: sha256(text) }
+}
+
+/* ------------------------------- 批注 ------------------------------- */
+
+function annotationFile(cfg, scope, period, key) {
+  const primary = cfg.outputs[0] || null
+  return primary ? join(reportDir(primary, scope, period, key), 'annotations.json') : null
+}
+
+function emptyAnnotations(scope, period, key) {
+  return { version: 1, scope, period, key, updatedAt: new Date().toISOString(), items: [] }
+}
+
+/** 匹配用的规范化：去掉列表符号、合并空白，避免同一句话因为前缀或换行对不上。 */
+function normalizeForMatch(value) {
+  return String(value || '')
+    .replace(/\r/g, '')
+    .replace(/^[\s\u3000]*[-*+•·]\s+/gm, '')
+    .replace(/^[\s\u3000]*\d+[.、)）]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function anchorStateOf(item, draft) {
+  if (!draft || !draft.text) return 'orphan'
+  if (item.draftSha && item.draftSha === draft.sha) return 'current'
+  const haystack = normalizeForMatch(draft.text)
+  for (const candidate of [item.quote, item.blockText]) {
+    const needle = normalizeForMatch(candidate)
+    if (needle && haystack.includes(needle)) return 'moved'
+  }
+  return 'orphan'
+}
+
+async function loadAnnotationFile(file) {
+  if (!file || !existsSync(file)) return null
+  try {
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    return raw && Array.isArray(raw.items) ? raw : null
+  } catch (_error) {
+    // 文件坏了就挪到一边，别让一次手改把整个预览卡住。
+    await rename(file, file.replace(/\.json$/i, '') + '.broken-' + Date.now() + '.json').catch(() => {})
+    return null
+  }
+}
+
+let annotationWriteQueue = Promise.resolve()
+function updateAnnotationFile(file, scope, period, key, mutate) {
+  const operation = annotationWriteQueue.then(async () => {
+    const doc = (await loadAnnotationFile(file)) || emptyAnnotations(scope, period, key)
+    const result = await mutate(doc)
+    if (!result || result.save !== false) {
+      await saveJson(file, { ...doc, updatedAt: new Date().toISOString() })
+    }
+    return result
+  })
+  annotationWriteQueue = operation.catch(() => {})
+  return operation
+}
+
+async function readAnnotations(cfg, scope, period, key) {
+  const file = annotationFile(cfg, scope, period, key)
+  const draft = await currentDraft(cfg, scope, period, key)
+  const doc = file ? await loadAnnotationFile(file) : null
+  const items = (doc ? doc.items : []).map((item) => ({ ...item, anchorState: anchorStateOf(item, draft) }))
+  return { ok: true, file, draft: { name: draft.name, sha: draft.sha }, items }
+}
+
+function annotationPayload(body, kind) {
+  const note = String(body.note || '').replace(/\r/g, '').trim()
+  if (!note || note.length > ANNOTATION_NOTE_LIMIT) return { ok: false, save: false, error: 'bad-note', message: '批注不能为空，且不超过 2000 字' }
+  if (kind === 'overall') return { value: { kind, quote: '', blockText: '', heading: '', note } }
+  const quote = normalizeForMatch(body.quote).slice(0, ANNOTATION_QUOTE_LIMIT)
+  if (!quote) return { ok: false, save: false, error: 'bad-quote', message: '句级批注需要先选中一段文字' }
+  const blockText = normalizeForMatch(body.blockText).slice(0, ANNOTATION_BLOCK_LIMIT)
+  const heading = String(body.heading || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  return { value: { kind, quote, blockText, heading, note } }
+}
+
+async function createAnnotation(cfg, body) {
+  const scope = pickScope(body.scope)
+  const period = pickPeriod(body.period)
+  const key = pickKey(period, body.key)
+  const kind = body.kind === 'overall' ? 'overall' : 'inline'
+  const payload = annotationPayload(body, kind)
+  if (payload.ok === false) return payload
+  const draft = await currentDraft(cfg, scope, period, key)
+  if (!draft.name) return { ok: false, error: 'no-report', message: '这一期还没有报告，先生成再批注。' }
+  const file = annotationFile(cfg, scope, period, key)
+  const meta = await loadJson(join(draft.dir, 'meta.json'), null)
+  const now = new Date().toISOString()
+  const item = {
+    id: 'an-' + randomBytes(4).toString('hex'),
+    ...payload.value,
+    draftSha: draft.sha,
+    draftName: draft.name,
+    promptHash: (meta && meta.promptHash) || null,
+    createdAt: now,
+    updatedAt: now,
+    status: 'open',
+  }
+  const outcome = await updateAnnotationFile(file, scope, period, key, (doc) => {
+    if (doc.items.length >= ANNOTATION_LIMIT) return { ok: false, save: false, error: 'too-many', message: '这一期的批注太多了，先整理一批再写' }
+    doc.items.push(item)
+    return { item }
+  })
+  if (outcome.ok === false) return outcome
+  return { ok: true, item: { ...outcome.item, anchorState: 'current' } }
+}
+
+async function editAnnotation(cfg, body) {
+  const scope = pickScope(body.scope)
+  const period = pickPeriod(body.period)
+  const key = pickKey(period, body.key)
+  const id = String(body.id || '')
+  const file = annotationFile(cfg, scope, period, key)
+  if (!file) return { ok: false, error: 'no-report' }
+  const outcome = await updateAnnotationFile(file, scope, period, key, (doc) => {
+    const item = doc.items.find((row) => row.id === id)
+    if (!item) return { ok: false, save: false, error: 'not-found' }
+    if (body.note !== undefined) {
+      const note = String(body.note || '').replace(/\r/g, '').trim()
+      if (!note || note.length > ANNOTATION_NOTE_LIMIT) return { ok: false, save: false, error: 'bad-note', message: '批注不能为空，且不超过 2000 字' }
+      item.note = note
+    }
+    if (body.status !== undefined) {
+      if (!['open', 'resolved'].includes(body.status)) return { ok: false, save: false, error: 'bad-status' }
+      item.status = body.status
+    }
+    item.updatedAt = new Date().toISOString()
+    return { item }
+  })
+  if (outcome.ok === false) return outcome
+  return { ok: true, item: outcome.item }
+}
+
+async function removeAnnotation(cfg, body) {
+  const scope = pickScope(body.scope)
+  const period = pickPeriod(body.period)
+  const key = pickKey(period, body.key)
+  const id = String(body.id || '')
+  const file = annotationFile(cfg, scope, period, key)
+  if (!file) return { ok: false, error: 'no-report' }
+  const outcome = await updateAnnotationFile(file, scope, period, key, (doc) => {
+    const index = doc.items.findIndex((row) => row.id === id)
+    if (index < 0) return { ok: false, save: false, error: 'not-found' }
+    doc.items.splice(index, 1)
+    return { removed: 1 }
+  })
+  if (outcome.ok === false) return outcome
+  return { ok: true, removed: outcome.removed }
+}
+
 async function readStatus(rt, cfg, scope, period, key, file) {
   const range = periodRange(period, key)
   const primary = cfg.outputs[0] || null
-  const dir = primary ? reportDir(primary, scope, period, key) : null
-  const drafts = dir ? await listDrafts(dir) : []
-  const saved = dir ? await loadJson(join(dir, 'current.json'), null) : null
-  let current = file && drafts.some((item) => item.name === file) ? file : null
-  if (!current && saved && drafts.some((item) => item.name === saved.current)) current = saved.current
-  if (!current && drafts.length > 0) current = drafts[0].name
-  const text = current && dir ? await readFile(join(dir, current), 'utf8').catch(() => null) : null
+  const draft = await currentDraft(cfg, scope, period, key, file)
+  const dir = draft.dir
+  const drafts = draft.drafts
+  const current = draft.name
+  const text = draft.text
   const meta = dir ? await loadJson(join(dir, 'meta.json'), null) : null
   const nowKey = currentKey(period)
   const state = await loadJson(stateFile(), {})
@@ -986,6 +1157,7 @@ async function readStatus(rt, cfg, scope, period, key, file) {
     filePath: current && dir ? join(dir, current) : null,
     dir,
     text,
+    sha: draft.sha,
     meta,
     drafts,
     config: {
@@ -1588,6 +1760,7 @@ async function composeDaily(rt, scope, key, range, sessions, meta) {
   const skills = await listSkills(rt)
   const digest = buildDailyDigest(sessions, range, meta, skills)
   const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + AGENT_REVIEW_RULES + REPORT_WRITING_RULES + REPORT_OUTLINE_RULES
+  meta.promptHash = sha256(system).slice(0, 8)
   try {
     const out = await callModelWithRetry(rt, system, digest, 3200)
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
@@ -1617,6 +1790,7 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
   const system = (scope === 'study'
     ? (period === 'weekly' ? STUDY_WEEKLY_SYSTEM : STUDY_MONTHLY_SYSTEM)
     : (period === 'weekly' ? WEEKLY_SYSTEM : MONTHLY_SYSTEM)) + AGENT_REVIEW_RULES + REPORT_WRITING_RULES + REPORT_OUTLINE_RULES
+  meta.promptHash = sha256(system).slice(0, 8)
 
   try {
     const out = await callModelWithRetry(rt, system, input, period === 'weekly' ? 4800 : 5600)
@@ -1972,5 +2146,75 @@ export function apply(ctx, rawConfig) {
       },
     }),
     'daily-report.config-route',
+  )
+
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: '/report/annotations',
+      handler: async (req, res) => {
+        if (req.method === 'OPTIONS') return send(res, 204, {})
+        try {
+          const cfg = await loadConfig(rt)
+          if (req.method === 'GET') {
+            const url = new URL(req.url, 'http://local')
+            const period = pickPeriod(url.searchParams.get('period'))
+            const scope = pickScope(url.searchParams.get('scope'))
+            const key = pickKey(period, url.searchParams.get('key'))
+            return send(res, 200, await readAnnotations(cfg, scope, period, key))
+          }
+          if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
+          const body = await readBody(req)
+          const parsed = body ? JSON.parse(body) : {}
+          const result = await createAnnotation(cfg, parsed)
+          send(res, result.ok === false ? 400 : 200, result)
+        } catch (error) {
+          send(res, 500, { ok: false, error: String((error && error.message) || error) })
+        }
+      },
+    }),
+    'daily-report.annotations-route',
+  )
+
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: '/report/annotations/edit',
+      handler: async (req, res) => {
+        if (req.method === 'OPTIONS') return send(res, 204, {})
+        if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
+        try {
+          const body = await readBody(req)
+          const parsed = body ? JSON.parse(body) : {}
+          const cfg = await loadConfig(rt)
+          const result = await editAnnotation(cfg, parsed)
+          send(res, result.ok === false ? 400 : 200, result)
+        } catch (error) {
+          send(res, 500, { ok: false, error: String((error && error.message) || error) })
+        }
+      },
+    }),
+    'daily-report.annotations-edit-route',
+  )
+
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: '/report/annotations/remove',
+      handler: async (req, res) => {
+        if (req.method === 'OPTIONS') return send(res, 204, {})
+        if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
+        try {
+          const body = await readBody(req)
+          const parsed = body ? JSON.parse(body) : {}
+          const cfg = await loadConfig(rt)
+          const result = await removeAnnotation(cfg, parsed)
+          send(res, result.ok === false ? 400 : 200, result)
+        } catch (error) {
+          send(res, 500, { ok: false, error: String((error && error.message) || error) })
+        }
+      },
+    }),
+    'daily-report.annotations-remove-route',
   )
 }

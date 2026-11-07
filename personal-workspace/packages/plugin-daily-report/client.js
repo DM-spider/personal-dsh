@@ -9,6 +9,9 @@ window.__ModuleLoader__.load({
     const STATUS_URL = '/report/status'
     const GENERATE_URL = '/report/generate'
     const CONFIG_URL = '/report/config'
+    const ANNOTATIONS_URL = '/report/annotations'
+    const ANNOTATION_EDIT_URL = '/report/annotations/edit'
+    const ANNOTATION_REMOVE_URL = '/report/annotations/remove'
 
     const PERIODS = [
       { key: 'daily', label: '日报' },
@@ -59,6 +62,48 @@ window.__ModuleLoader__.load({
       return value >= 1000 ? (value / 1000).toFixed(1) + ' s' : value + ' ms'
     }
 
+    /** 批注匹配用的规范化：去掉列表符号、合并空白。 */
+    function normalizeForMatch(value) {
+      return String(value || '')
+        .replace(/\r/g, '')
+        .replace(/^[\s\u3000]*[-*+•·]\s+/gm, '')
+        .replace(/^[\s\u3000]*\d+[.、)）]\s+/gm, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    }
+
+    function docRootOf(root) {
+      return (root && root.querySelector && root.querySelector('.pw-rep-doc')) || root
+    }
+
+    function stampOf(iso) {
+      const time = Date.parse(iso)
+      return Number.isFinite(time) ? when(time) : ''
+    }
+
+    /** 从选区往前找最近的二级/三级标题，作为批注所在章节。 */
+    function headingOf(node, root) {
+      if (!node || !root) return ''
+      const container = docRootOf(root)
+      let el = node.nodeType === 3 ? node.parentElement : node
+      while (el && el.parentElement && el.parentElement !== container) el = el.parentElement
+      if (!el || el.parentElement !== container) return ''
+      const children = Array.from(container.children)
+      const start = children.indexOf(el)
+      if (start < 0) return ''
+      let h2 = ''
+      let h3 = ''
+      for (let index = start; index >= 0; index -= 1) {
+        const md = children[index].getAttribute && children[index].getAttribute('data-md')
+        if (!h3 && md === 'h3') h3 = children[index].textContent || ''
+        if (md === 'h2') {
+          h2 = children[index].textContent || ''
+          break
+        }
+      }
+      return [h2, h3].filter(Boolean).join(' / ').slice(0, 120)
+    }
+
     /* --------------------------- 正文渲染 --------------------------- */
 
     function inline(text) {
@@ -77,9 +122,9 @@ window.__ModuleLoader__.load({
     function Doc(props) {
       const nodes = []
       String(props.text || '').split(/\r?\n/).forEach((line, index) => {
-        if (/^#\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH1 }, inline(line.slice(2))))
-        else if (/^##\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH2 }, inline(line.slice(3))))
-        else if (/^###\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH3 }, inline(line.slice(4))))
+        if (/^#\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH1, 'data-md': 'h1' }, inline(line.slice(2))))
+        else if (/^##\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH2, 'data-md': 'h2' }, inline(line.slice(3))))
+        else if (/^###\s/.test(line)) nodes.push(h('div', { key: index, style: S.docH3, 'data-md': 'h3' }, inline(line.slice(4))))
         else if (/^>\s?/.test(line)) nodes.push(h('div', { key: index, style: S.docQuote }, inline(line.replace(/^>\s?/, ''))))
         else if (/^\s*[-*+•·]\s/.test(line)) {
           const indent = /^\s*/.exec(line)[0].length
@@ -104,7 +149,7 @@ window.__ModuleLoader__.load({
         } else if (!line.trim()) nodes.push(h('div', { key: index, style: { height: 6 } }))
         else nodes.push(h('p', { key: index, style: S.docP }, inline(line)))
       })
-      return h('div', { style: S.doc }, nodes)
+      return h('div', { style: S.doc, className: 'pw-rep-doc' }, nodes)
     }
 
     /* ---------------------------- 面板 ---------------------------- */
@@ -121,6 +166,16 @@ window.__ModuleLoader__.load({
       const [newOutput, setNewOutput] = useState('')
       const [newProject, setNewProject] = useState('')
       const [cronDraft, setCronDraft] = useState(null)
+      const [annotations, setAnnotations] = useState([])
+      const [annotationDraft, setAnnotationDraft] = useState(null)
+      const [annotationNote, setAnnotationNote] = useState('')
+      const [annotationOpen, setAnnotationOpen] = useState(false)
+      const [annotationEditing, setAnnotationEditing] = useState(null)
+      const [annotationConfirm, setAnnotationConfirm] = useState(null)
+      const [annotationBusy, setAnnotationBusy] = useState(false)
+      const [showOldAnnotations, setShowOldAnnotations] = useState(false)
+      const previewRef = useRef(null)
+      const composerRef = useRef(null)
       const alive = useRef(true)
       const requested = useRef({ scope: 'work', period: 'daily', key: null })
       const displayed = useRef(requested.current)
@@ -166,7 +221,15 @@ window.__ModuleLoader__.load({
           setSelection(next)
           setStatus(result)
           setSharedConfig(result.config)
-          if (changed) setPreview(false)
+          if (changed) {
+            setPreview(false)
+            setAnnotations([])
+            setAnnotationDraft(null)
+            setAnnotationOpen(false)
+            setAnnotationEditing(null)
+            setAnnotationConfirm(null)
+            setShowOldAnnotations(false)
+          }
           return result
         } finally {
           if (alive.current && sequence === loadSequence.current) {
@@ -175,6 +238,152 @@ window.__ModuleLoader__.load({
           }
         }
       }, [say])
+
+      const loadAnnotations = useCallback(async () => {
+        const target = requested.current
+        const query = new URLSearchParams({ scope: target.scope, period: target.period })
+        if (target.key) query.set('key', target.key)
+        const result = await callJson(ANNOTATIONS_URL + '?' + query.toString())
+        if (!alive.current || target !== requested.current) return
+        setAnnotations(result && result.ok && Array.isArray(result.items) ? result.items : [])
+      }, [])
+
+      const flashQuote = useCallback((quote) => {
+        const root = previewRef.current
+        if (!root) return
+        const needle = normalizeForMatch(quote)
+        if (!needle) return
+        const hit = Array.from(docRootOf(root).children).find((el) => normalizeForMatch(el.textContent).includes(needle))
+        if (!hit) {
+          say('warn', '原句已不在当前稿')
+          return
+        }
+        if (typeof hit.scrollIntoView === 'function') hit.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        hit.style.transition = 'background 220ms ease'
+        hit.style.background = 'rgba(37, 99, 235, 0.14)'
+        window.setTimeout(() => { hit.style.background = 'transparent' }, 1600)
+      }, [say])
+
+      const captureSelection = useCallback(() => {
+        const root = previewRef.current
+        const selection = window.getSelection()
+        if (!root || !selection || selection.rangeCount === 0 || selection.isCollapsed) return
+        const anchor = selection.anchorNode
+        const focus = selection.focusNode
+        if (!anchor || !focus || !root.contains(anchor) || !root.contains(focus)) return
+        const quote = selection.toString().replace(/\s+/g, ' ').trim().slice(0, 600)
+        if (!quote) return
+        let block = anchor.nodeType === 3 ? anchor.parentElement : anchor
+        const container = docRootOf(root)
+        while (block && block.parentElement && block.parentElement !== container) block = block.parentElement
+        const blockText = block && block !== container ? String(block.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 800) : ''
+        setAnnotationDraft({ kind: 'inline', quote, blockText, heading: headingOf(anchor, root) })
+        setAnnotationNote('')
+        setAnnotationOpen(false)
+        setAnnotationEditing(null)
+        setAnnotationConfirm(null)
+      }, [])
+
+      const startOverall = useCallback(() => {
+        setAnnotationDraft({ kind: 'overall', quote: '', blockText: '', heading: '' })
+        setAnnotationNote('')
+        setAnnotationOpen(true)
+        setAnnotationEditing(null)
+      }, [])
+
+      const cancelAnnotation = useCallback(() => {
+        setAnnotationDraft(null)
+        setAnnotationNote('')
+        setAnnotationOpen(false)
+      }, [])
+
+      const saveAnnotation = useCallback(async () => {
+        const draft = annotationDraft
+        const note = annotationNote.trim()
+        if (!draft || !note || annotationBusy) return
+        setAnnotationBusy(true)
+        try {
+          const result = await callJson(ANNOTATIONS_URL, pointsTo({
+            scope: requested.current.scope,
+            period: requested.current.period,
+            key: requested.current.key,
+            kind: draft.kind,
+            quote: draft.quote,
+            blockText: draft.blockText,
+            heading: draft.heading,
+            note,
+          }))
+          if (!result || result.ok !== true) {
+            say('err', (result && result.message) || '批注保存失败')
+            return
+          }
+          cancelAnnotation()
+          await loadAnnotations()
+          if (draft.quote) flashQuote(draft.quote)
+        } finally {
+          setAnnotationBusy(false)
+        }
+      }, [annotationBusy, annotationDraft, annotationNote, cancelAnnotation, flashQuote, loadAnnotations, say])
+
+      const saveAnnotationEdit = useCallback(async () => {
+        if (!annotationEditing || annotationBusy) return
+        const note = annotationEditing.note.trim()
+        if (!note) return
+        setAnnotationBusy(true)
+        try {
+          const result = await callJson(ANNOTATION_EDIT_URL, pointsTo({
+            scope: requested.current.scope,
+            period: requested.current.period,
+            key: requested.current.key,
+            id: annotationEditing.id,
+            note,
+          }))
+          if (!result || result.ok !== true) {
+            say('err', (result && result.message) || '批注修改失败')
+            return
+          }
+          setAnnotationEditing(null)
+          await loadAnnotations()
+        } finally {
+          setAnnotationBusy(false)
+        }
+      }, [annotationBusy, annotationEditing, loadAnnotations, say])
+
+      const removeAnnotation = useCallback(async (item) => {
+        if (annotationConfirm !== item.id) {
+          setAnnotationConfirm(item.id)
+          return
+        }
+        setAnnotationBusy(true)
+        try {
+          const result = await callJson(ANNOTATION_REMOVE_URL, pointsTo({
+            scope: requested.current.scope,
+            period: requested.current.period,
+            key: requested.current.key,
+            id: item.id,
+          }))
+          if (!result || result.ok !== true) {
+            say('err', (result && result.message) || '批注删除失败')
+            return
+          }
+          setAnnotationConfirm(null)
+          if (annotationEditing && annotationEditing.id === item.id) setAnnotationEditing(null)
+          await loadAnnotations()
+        } finally {
+          setAnnotationBusy(false)
+        }
+      }, [annotationBusy, annotationConfirm, annotationEditing, loadAnnotations, say])
+
+      useEffect(() => {
+        if (!preview) return
+        loadAnnotations()
+      }, [preview, loadAnnotations, status && status.sha])
+
+      useEffect(() => {
+        if (!annotationOpen) return
+        const node = composerRef.current
+        if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      }, [annotationOpen])
 
       useEffect(() => {
         load(requested.current, true)
@@ -359,6 +568,8 @@ window.__ModuleLoader__.load({
 
       const short = (status && status.shortLabel) || { text: periodLabel, weekday: null }
       const rangeText = short.text
+      const oldAnnotationCount = annotations.filter((item) => item.anchorState !== 'current').length
+      const visibleAnnotations = annotations.filter((item) => item.anchorState === 'current' || showOldAnnotations)
 
       return h(
         'div',
@@ -377,6 +588,7 @@ window.__ModuleLoader__.load({
               '.pw-rep-nav{border:none;background:transparent;color:' + C.dim + ';width:28px;height:34px;line-height:1;font-size:14px;cursor:pointer;padding:0;border-radius:6px;font-family:inherit}',
               '.pw-rep-nav:hover{background:' + C.layer2 + ';color:' + C.text + '}',
               '.pw-rep-nav[disabled]{color:' + C.borderStrong + ';cursor:default;background:transparent}',
+              '.pw-rep-annotations textarea:focus{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         ].join('\n')),
         h(
           'div',
@@ -462,7 +674,99 @@ window.__ModuleLoader__.load({
                     )
                   : null,
                 preview && hasReport && status.text
-                  ? h('div', { style: S.preview }, h(Doc, { text: status.text }))
+                  ? h('div', {
+                      style: S.preview,
+                      ref: previewRef,
+                      onMouseUp: captureSelection,
+                      onKeyUp: captureSelection,
+                    }, h(Doc, { text: status.text }))
+                  : null,
+                preview && hasReport
+                  ? h('div', { style: S.annotations, className: 'pw-rep-annotations' },
+                      h('div', { style: S.annotationsHead },
+                        h('span', null, annotations.length > 0 ? '批注 ' + annotations.length : '批注'),
+                        h('button', { type: 'button', className: 'pw-rep-link', style: { marginLeft: 'auto' }, disabled: annotationBusy, onClick: startOverall }, '整体批注'),
+                      ),
+                      annotationDraft
+                        ? h('div', { style: S.annotationBar },
+                            h('span', { style: S.annotationBarText }, annotationDraft.kind === 'overall' ? '针对这一期整体' : '已选 ' + annotationDraft.quote.length + ' 字：' + annotationDraft.quote),
+                            annotationOpen
+                              ? null
+                              : h('button', { type: 'button', className: 'pw-rep-link', disabled: annotationBusy, onClick: () => setAnnotationOpen(true) }, '添加批注'),
+                            h('button', { type: 'button', className: 'pw-rep-link', onClick: cancelAnnotation }, '取消'),
+                          )
+                        : null,
+                      annotationOpen && annotationDraft
+                        ? h('div', { style: S.annotationComposer, ref: composerRef },
+                            h('textarea', {
+                              style: S.annotationInput,
+                              value: annotationNote,
+                              placeholder: annotationDraft.kind === 'overall' ? '这一期整体哪里不对，希望改成什么？' : '这句话哪里不对，希望改成什么？',
+                              maxLength: 2000,
+                              autoFocus: true,
+                              onChange: (event) => setAnnotationNote(event.target.value),
+                              onKeyDown: (event) => {
+                                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                                  event.preventDefault()
+                                  saveAnnotation()
+                                } else if (event.key === 'Escape') {
+                                  setAnnotationOpen(false)
+                                }
+                              },
+                            }),
+                            h('div', { style: S.annotationActions },
+                              h('span', { style: S.annotationHint }, 'Ctrl+Enter 保存'),
+                              h('button', { type: 'button', style: S.ghost, disabled: annotationBusy || !annotationNote.trim(), onClick: saveAnnotation }, annotationBusy ? '保存中…' : '保存'),
+                            ),
+                          )
+                        : null,
+                      annotations.length === 0
+                        ? h('div', { style: S.annotationEmpty }, '还没有批注。选中一段文字就能加。')
+                        : h('div', null,
+                            h('div', { style: S.annotationList },
+                              visibleAnnotations.map((item) => h('div', { key: item.id, style: S.annotationItem },
+                                item.kind === 'overall'
+                                  ? h('div', { style: { ...S.annotationQuote, cursor: 'default' } }, '整体批注')
+                                  : h('div', { style: S.annotationQuote, onClick: () => flashQuote(item.quote) }, item.quote),
+                                annotationEditing && annotationEditing.id === item.id
+                                  ? h('div', null,
+                                      h('textarea', {
+                                        style: { ...S.annotationInput, minHeight: 56, marginTop: 6 },
+                                        value: annotationEditing.note,
+                                        maxLength: 2000,
+                                        autoFocus: true,
+                                        onChange: (event) => setAnnotationEditing({ id: item.id, note: event.target.value }),
+                                        onKeyDown: (event) => {
+                                          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                                            event.preventDefault()
+                                            saveAnnotationEdit()
+                                          } else if (event.key === 'Escape') {
+                                            setAnnotationEditing(null)
+                                          }
+                                        },
+                                      }),
+                                      h('div', { style: S.annotationActions },
+                                        h('button', { type: 'button', style: S.ghost, onClick: () => setAnnotationEditing(null) }, '取消'),
+                                        h('button', { type: 'button', style: S.ghost, disabled: annotationBusy || !annotationEditing.note.trim(), onClick: saveAnnotationEdit }, '保存'),
+                                      ),
+                                    )
+                                  : h('div', { style: S.annotationNote }, item.note),
+                                h('div', { style: S.annotationMeta },
+                                  h('span', null, stampOf(item.createdAt)),
+                                  item.anchorState === 'moved' ? h('span', null, '上一版') : null,
+                                  item.anchorState === 'orphan' ? h('span', null, '原句已不在') : null,
+                                  h('span', { style: S.annotationActionsInline },
+                                    h('button', { type: 'button', className: 'pw-rep-link', onClick: () => { setAnnotationEditing({ id: item.id, note: item.note }); setAnnotationConfirm(null) } }, '编辑'),
+                                    h('button', { type: 'button', className: 'pw-rep-link', onClick: () => removeAnnotation(item) }, annotationConfirm === item.id ? '确认删除' : '删除'),
+                                  ),
+                                ),
+                              )),
+                            ),
+                            oldAnnotationCount > 0
+                              ? h('button', { type: 'button', className: 'pw-rep-link', style: { marginTop: 8 }, onClick: () => setShowOldAnnotations(!showOldAnnotations) }, showOldAnnotations ? '收起上一版 ' + oldAnnotationCount + ' 条' : '显示上一版 ' + oldAnnotationCount + ' 条')
+                              : null,
+                          ),
+                    )
                   : null,
               ],
             }),
@@ -570,6 +874,21 @@ window.__ModuleLoader__.load({
       fileActions: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, flex: '0 0 auto' },
       filePath: { flex: '1 1 320px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
       preview: { maxHeight: 560, overflow: 'auto', borderRadius: 10, background: C.layer1, padding: 20 },
+      annotations: { marginTop: 14, borderTop: '1px solid ' + C.border, paddingTop: 12 },
+      annotationsHead: { display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: C.dim, marginBottom: 8 },
+      annotationBar: { display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', borderRadius: 8, background: C.layer1, marginBottom: 10 },
+      annotationBarText: { flex: 1, minWidth: 0, fontSize: 12, color: C.dim, lineHeight: 1.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      annotationComposer: { padding: 12, borderRadius: 10, background: C.layer1, marginBottom: 12 },
+      annotationInput: { width: '100%', minHeight: 64, border: '1px solid ' + C.border, background: C.base, color: C.text, borderRadius: 8, padding: '8px 10px', fontSize: 13, fontFamily: 'inherit', lineHeight: 1.7, boxSizing: 'border-box', resize: 'vertical' },
+      annotationActions: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 8, justifyContent: 'flex-end' },
+      annotationActionsInline: { marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 12 },
+      annotationHint: { fontSize: 11, color: C.faint, marginRight: 'auto' },
+      annotationEmpty: { fontSize: 12, color: C.dim, padding: '6px 0 2px' },
+      annotationList: { display: 'block' },
+      annotationItem: { padding: '10px 0', borderBottom: '1px solid ' + C.border },
+      annotationQuote: { fontSize: 12, color: C.dim, lineHeight: 1.7, cursor: 'pointer', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' },
+      annotationNote: { fontSize: 13, color: C.text, lineHeight: 1.7, marginTop: 4, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+      annotationMeta: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 6, fontSize: 11, color: C.faint },
       doc: { fontSize: 13, lineHeight: 1.78, color: C.text, wordBreak: 'break-word', overflowWrap: 'anywhere' },
       docH1: { fontSize: 21, lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em', marginBottom: 14 },
       docH2: { fontSize: 17, lineHeight: 1.5, fontWeight: 650, color: C.text, marginTop: 28, marginBottom: 10 },
@@ -640,6 +959,7 @@ window.__ModuleLoader__.load({
         '.pw-panel button,.pw-panel input,.pw-panel select{font-family:inherit}',
         '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary{transition:background .15s,border-color .15s}',
         '.pw-panel :is(button,input,select,summary):focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
+        '.pw-panel :is(input,select):focus-visible{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         '.pw-panel button:disabled{cursor:default}',
         '.pw-panel button:disabled:not(.pw-path-remove){opacity:.45}',
         '.pw-panel .pw-panel-stats>span{white-space:nowrap}',
