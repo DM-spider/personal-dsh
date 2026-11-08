@@ -16,8 +16,8 @@ const definitions = names.map(name => {
   return source.slice(start, end)
 }).join('\n')
 const expected = {
-  work: { daily: [], weekly: ['本周做了什么', '下周计划'], monthly: ['本月做了什么', '下月计划'] },
-  study: { daily: [], weekly: ['本周学了什么', '下周计划'], monthly: ['本月学了什么', '下月计划'] },
+  work: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
+  study: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
 }
 const range = { start: 1, end: 2 }
 const sessions = [{ id: 'session-1', project: '个人工作台', title: '调整报告', source: 'codex', stats: { turns: 1 }, products: [{ path: 'D:\\Demo\\报告规则.md' }],

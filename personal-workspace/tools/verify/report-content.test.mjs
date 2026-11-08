@@ -59,8 +59,8 @@ test('short reports preserve Markdown and unstructured legacy reports remain bou
 
 test('weekly and monthly outputs retain two chapters with project summaries and details', () => {
   const expected = {
-    work: { daily: [], weekly: ['本周做了什么', '下周计划'], monthly: ['本月做了什么', '下月计划'] },
-    study: { daily: [], weekly: ['本周学了什么', '下周计划'], monthly: ['本月学了什么', '下月计划'] },
+    work: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
+    study: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
   }
   for (const [scope, periods] of Object.entries(expected)) for (const [period, [first, second]] of Object.entries(periods)) {
     if (period === 'daily') continue
@@ -72,7 +72,7 @@ test('weekly and monthly outputs retain two chapters with project summaries and 
 })
 
 test('missing plans remain unspecified and a missing main section rejects malformed generation', () => {
-  const body = format('## 本周做了什么\n### 项目甲：完成方案\n1. 方案：形成说明。\n## 问题与建议\n- 下周再验一次。', 'work', 'weekly')
+  const body = format('## 本周工作\n### 项目甲：完成方案\n1. 方案：形成说明。\n## 问题与建议\n- 下周再验一次。', 'work', 'weekly')
   assert.match(body, /## 下周计划\n\n暂无明确计划。$/)
   assert.doesNotMatch(body, /再验一次/)
   assert.throws(() => format('## 建议\n- 下周重跑。', 'study', 'weekly'), /report-outline-missing-content/)

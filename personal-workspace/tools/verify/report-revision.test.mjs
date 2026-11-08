@@ -15,7 +15,7 @@ const definitions = names.map(name => {
   assert.ok(start >= 0 && end > start, name)
   return source.slice(start, end)
 }).join('\n')
-const initial = '# 周报\n\n## 本周做了什么\n### 项目甲：已完成\n1. 原文事项。\n\n## 下周计划\n暂无明确计划。\n'
+const initial = '# 周报\n\n## 本周工作\n### 项目甲：已完成\n1. 原文事项。\n\n## 下周计划\n暂无明确计划。\n'
 const revised = initial.replace('原文事项', '修订事项')
 
 async function fixture(t) {
