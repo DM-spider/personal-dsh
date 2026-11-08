@@ -1,6 +1,6 @@
-/** Real React + browser checks, with synthetic API data only.
- * NODE_PATH must include Playwright. --deps points to a directory containing react/react-dom.
- * node panel-ui.browser.mjs --deps <dependency project> [--output <screenshots>]
+/** 用真实 React 与浏览器验证面板，只使用虚构接口数据。
+ * NODE_PATH 指向 Playwright，--deps 指向包含 react/react-dom 的临时依赖目录。
+ * 运行：node panel-ui.browser.mjs --deps <依赖目录> [--output <截图目录>]
  */
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -20,16 +20,18 @@ const assets = {
   '/react-dom.js': join(dirname(dependencies.resolve('react-dom/package.json')), 'umd/react-dom.development.js'),
   '/archive.js': join(root, 'packages/plugin-archive/client.js'),
   '/report.js': join(root, 'packages/plugin-daily-report/client.js'),
+  '/evolution.js': join(root, 'packages/plugin-evolution/client.js'),
 }
 const archiveCode = await readFile(assets['/archive.js'], 'utf8')
 const reportCode = await readFile(assets['/report.js'], 'utf8')
-const primitives = code => code.slice(code.indexOf('    // Shared panel primitives.'), code.indexOf('    // End shared panel primitives.'))
+const primitives = code => code.slice(code.indexOf('    // 共享面板组件：'), code.indexOf('    // 共享面板组件结束。'))
 assert.equal(primitives(archiveCode), primitives(reportCode), 'independent bundles must use the same panel primitives')
+assert.equal(primitives(archiveCode), primitives(await readFile(assets['/evolution.js'], 'utf8')), 'evolution uses the same bundled primitives')
 const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{font-family:system-ui,"Microsoft YaHei",sans-serif}</style>
 <div id="root"></div><script src="/react.js"></script><script src="/react-dom.js"></script><script>
 window.panels={};window.navEntries={};window.__ModuleLoader__={load(spec){spec.factory(()=>React).apply({slots:{inject(name,fn){fn()},register(slot,render){if(slot.name==='main')panels[slot.key]=render;if(slot.name==='workspace.nav.entry')navEntries[slot.id]={id:slot.id,label:slot.label,order:slot.order};return()=>{}}}})}};
-const root=ReactDOM.createRoot(document.getElementById('root'));window.mount=key=>root.render(React.createElement(React.Fragment,{key},panels[key]()));
-</script><script src="/archive.js"></script><script src="/report.js"></script></html>`
+let mountToken=0;const root=ReactDOM.createRoot(document.getElementById('root'));window.mount=key=>root.render(React.createElement(React.Fragment,{key:key+':'+(++mountToken)},panels[key]()));
+</script><script src="/archive.js"></script><script src="/report.js"></script><script src="/evolution.js"></script></html>`
 const server = createServer(async (req, res) => {
   try {
     res.setHeader('Content-Type', req.url === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8')
@@ -73,8 +75,21 @@ const reply = async (route, response) => {
   return route.fulfill(response)
 }
 let archiveSchedule = { enabled: false, cron: '30 18 * * *' }
+let archivePending = []
 const reportSchedules = {}
 let reportAnnotations = []
+const annotationPosts = []
+let revisionText = null
+let revisionFails = false
+const revisionPosts = []
+const evolutionItems = [
+  { id: 'e1', title: '让长报告的批注保持阅读上下文', source: 'requirement', status: 'planned', body: '阅读长报告时需要就地留下意见。\n保留选中的原句，保存后继续阅读。', planPath: 'D:\\WorkspaceData\\evolution\\plans\\e1.md', attempts: [] },
+  { id: 'e2', title: '检查异常来源并保留人工解决结果', source: 'issue', status: 'blocked', body: '两次失败后暂停自动尝试，由人工检查。', attempts: [{ outcome: 'failure' }, { outcome: 'failure' }] },
+  { id: 'e3', title: '统一工作台入口', source: 'requirement', status: 'done', body: '入口已统一并完成验证。', attempts: [{ outcome: 'success' }] },
+]
+let evolution = structuredClone(evolutionItems)
+let failAttempt = false
+const attemptPosts = []
 page.on('pageerror', error => errors.push(error.message))
 page.on('console', message => {
   if (message.type() === 'error' && !/^Failed to load resource:.*400 \(Bad Request\)$/.test(message.text())) errors.push(message.text())
@@ -95,15 +110,46 @@ await page.route('**/session-sync/**', async route => {
   return reply(route, { json: { ...sync, nextAt: sync.config.enabled ? now + 600_000 : null } })
 })
 await page.route('**/archive/**', route => {
-  if (new URL(route.request().url()).pathname === '/archive/schedule') archiveSchedule = { ...archiveSchedule, ...route.request().postDataJSON() }
+  const path = new URL(route.request().url()).pathname
+  if (path === '/archive/schedule') archiveSchedule = { ...archiveSchedule, ...route.request().postDataJSON() }
+  if (path === '/archive/assign') {
+    archivePending = archivePending.filter(item => item.key !== route.request().postDataJSON().key)
+    return reply(route, { json: { ok: true, project: '个人工作台' } })
+  }
   return reply(route, { json: {
   ok: true, roots: [{ path: 'D:\\Documents', primary: true, readable: true }], sources: [{ path: 'D:\\Downloads', readable: false }],
-  projectsConfigured: [], projects: [], pending: [], pendingCount: 0, fileCount: 24, bytes: 4096,
+  projectsConfigured: [{ id: 'project-1', name: '个人工作台' }], projects: [], pending: archivePending, pendingCount: archivePending.length, fileCount: 24, bytes: 4096,
   schedule: { ...archiveSchedule, nextRunAt: archiveSchedule.enabled ? now + 600_000 : null }, lastRun: { finishedAt: now, status: 'succeeded', stats: { scanned: 6, added: 3, duplicates: 3 } },
 } }) })
 await page.route('**/report/**', async route => {
   const url = new URL(route.request().url()), scope = url.searchParams.get('scope') || 'work', period = url.searchParams.get('period') || 'daily'
-  if (url.pathname === '/report/annotations') return reply(route, { json: { ok: true, items: reportAnnotations, draftSha: 'mock' } })
+  if (url.pathname === '/report/revise') {
+    revisionPosts.push(route.request().postDataJSON())
+    if (revisionFails) return reply(route, { json: { ok: false, message: '修改失败，原文和批注已保留' } })
+    const pending = reportAnnotations.filter(item => item.status !== 'resolved')
+    pending.forEach(item => { item.status = 'resolved' })
+    revisionText = '# 工作日报\n### 项目甲：整理完成\n1. 完成项目功能。\n\n产出：已按批注整理。'
+    return reply(route, { json: { ok: true, used: pending.length } })
+  }
+  if (url.pathname === '/report/annotations/edit') {
+    const body = route.request().postDataJSON()
+    const item = reportAnnotations.find(item => item.id === body.id)
+    Object.assign(item, body)
+    return reply(route, { json: { ok: true, item } })
+  }
+  if (url.pathname === '/report/annotations/remove') {
+    const body = route.request().postDataJSON()
+    reportAnnotations = reportAnnotations.filter(item => item.id !== body.id)
+    return reply(route, { json: { ok: true } })
+  }
+  if (url.pathname === '/report/annotations') {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      annotationPosts.push(body)
+      reportAnnotations.push({ ...body, id: 'note-' + annotationPosts.length, createdAt: new Date(now).toISOString() })
+    }
+    return reply(route, { json: { ok: true, items: reportAnnotations, draftSha: 'mock' } })
+  }
   if (url.pathname === '/report/config') {
     const patch = route.request().postDataJSON().schedule
     if (patch) reportSchedules[patch.scope + ':' + patch.period] = { ...patch, nextRunAt: patch.enabled ? now + 600_000 : null }
@@ -115,12 +161,31 @@ await page.route('**/report/**', async route => {
   const isCurrent = key === currentKey
   await reply(route, { json: { ok: true, scope, period, key, isCurrent, hasReport: true, sha: 'mock',
     prevKey: { daily: '2026-10-31', weekly: '2026-10-19', monthly: '2026-10' }[period], nextKey: isCurrent ? null : currentKey,
-    shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: [{ at: now }], text: '# 2026年11月1日 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
+    shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: [{ at: now }], text: revisionText || '# 2026年11月1日 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
     filePath: 'D:\\Reports\\' + scope + '\\' + period + '\\' + key + '\\draft.md',
     config: { schedule: task, schedules: { work: { daily: reportSchedules['work:daily'] || task }, study: { daily: reportSchedules['study:daily'] || task } },
       projects: [{ id: 'p1', path: 'D:\\WorkingSet\\项目甲', scope: 'work', name: '项目甲' }, { id: 'p2', path: 'D:\\WorkingSet\\项目乙', scope: 'study', name: '项目乙' }],
       sources: [{ id: 'dsh', kind: 'dsh', builtin: true, readable: true }, { id: 'sync', kind: 'sync', path: 'D:\\SessionArchive', readable: true }], outputs: [{ path: 'D:\\Reports', primary: true, readable: true }] },
     meta: { stats: { sessions: 3, errors: 0 }, counts: { dsh: 1, codex: 2 }, durationMs: 1200 },
+  } })
+})
+await page.route('**/evolution/**', async route => {
+  const path = new URL(route.request().url()).pathname
+  if (path.endsWith('/attempt')) {
+    const body = route.request().postDataJSON()
+    attemptPosts.push(body)
+    if (failAttempt) return reply(route, { json: { ok: false, error: 'mock-save-failed' } })
+    const item = evolution.find(item => item.id === body.id)
+    item.attempts.push({ outcome: body.outcome, note: body.note })
+    item.status = body.outcome === 'success' ? 'done' : 'attempting'
+    return reply(route, { json: { ok: true, item } })
+  }
+  if (path.endsWith('/scan')) return reply(route, { json: { ok: true, added: 0, updated: 0, total: evolution.length } })
+  if (path.endsWith('/plan')) return reply(route, { json: { ok: true, planPath: 'D:\\WorkspaceData\\evolution\\plans\\e1.md' } })
+  if (path.endsWith('/verify')) return reply(route, { json: { ok: true, total: 44, failed: 0 } })
+  return reply(route, { json: { ok: true, maxAttempts: 2, items: evolution,
+    inputs: [{ file: '优化需求.md', path: 'D:\\WorkspaceData\\evolution\\优化需求.md' }, { file: '运行问题.md', path: 'D:\\WorkspaceData\\evolution\\运行问题.md' }],
+    counts: { blocked: evolution.filter(item => item.status === 'blocked').length, done: evolution.filter(item => item.status === 'done').length },
   } })
 })
 const check = async (name, operation) => { await operation(); checks += 1; console.log('PASS ' + name) }
@@ -152,6 +217,7 @@ try {
       { id: 'archive', label: '归档', order: 30 },
       { id: 'daily-report', label: '报告', order: 40 },
       { id: 'session-sync', label: '会话', order: 50 },
+      { id: 'evolution', label: '自进化', order: 60 },
     ])
   })
   await check('sources use only add/remove controls and keep the schedule switch', async () => {
@@ -217,13 +283,13 @@ try {
     assert.equal(await page.getByText('新增消息', { exact: true }).count(), 0)
     await page.screenshot({ path: join(output, 'session-collector.png'), fullPage: true })
   })
-  await check('report starts collapsed, opens on the document, and shows the editor in view on narrow windows', async () => {
+  await check('report starts on the document, can collapse, and shows the editor in view on narrow windows', async () => {
     await page.setViewportSize({ width: 1440, height: 980 })
     await mount('daily-report')
-    await page.getByRole('button', { name: '预览', exact: true }).waitFor()
-    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 0, 'preview starts collapsed')
-    assert.equal(await page.locator('.pw-rep-doc').count(), 0, 'document is hidden by default')
-    await page.getByRole('button', { name: '预览', exact: true }).click()
+    await page.locator('.pw-rep-doc').waitFor()
+    await page.getByRole('button', { name: '收起', exact: true }).click()
+    assert.equal(await page.locator('.pw-rep-doc').count(), 0, 'document can be collapsed')
+    if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
     assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
     assert.equal(await page.locator('.pw-rep-preview').evaluate(node => node.scrollHeight <= node.clientHeight + 1), true, 'document has no nested scroll')
@@ -232,8 +298,8 @@ try {
     assert.ok((await page.locator('.pw-report-toolbar').boundingBox()).height < 76, 'toolbar is a single row')
     assert.equal(await page.getByText('完成项目功能', { exact: true }).count(), 1)
     await page.setViewportSize({ width: 440, height: 900 })
-    await page.getByRole('button', { name: '整体批注', exact: true }).click()
-    const editor = await page.getByLabel('整体批注内容').boundingBox()
+    await page.getByRole('button', { name: '添加批注', exact: true }).click()
+    const editor = await page.getByLabel('整篇批注内容').boundingBox()
     assert.ok(editor.y >= 0 && editor.y + editor.height <= 900, 'narrow editor stays in view')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: '学习', exact: true }).click()
@@ -255,7 +321,7 @@ try {
     }))
     await mount('archive')
     await mount('daily-report')
-    await page.getByRole('button', { name: '预览', exact: true }).click()
+    if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
     await page.locator('.pw-rep-note').first().waitFor()
     await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 520 })
@@ -278,10 +344,10 @@ try {
     await page.waitForTimeout(80)
     const lastNote = await page.locator('.pw-rep-note').last().boundingBox()
     assert.ok(lastNote.y + lastNote.height <= fit.panelBottom + 1, 'last note ends inside the panel')
-    await page.getByRole('button', { name: '整体批注', exact: true }).click()
-    await page.getByLabel('整体批注内容').waitFor()
+    await page.getByRole('button', { name: '添加批注', exact: true }).click()
+    await page.getByLabel('整篇批注内容').waitFor()
     await page.waitForTimeout(120)
-    const composer = await page.getByLabel('整体批注内容').boundingBox()
+    const composer = await page.getByLabel('整篇批注内容').boundingBox()
     assert.ok(composer.y >= fit.panelTop && composer.y + composer.height <= fit.panelBottom + 1, 'composer stays inside the panel')
     await page.screenshot({ path: join(output, 'report-rail-bottom.png') })
     reportAnnotations = []
@@ -296,7 +362,7 @@ try {
     }]
     await mount('archive')
     await mount('daily-report')
-    await page.getByRole('button', { name: '预览', exact: true }).click()
+    if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-note').first().waitFor()
     await page.locator('.pw-rep-note').first().locator('button').first().click()
     await page.waitForTimeout(120)
@@ -406,7 +472,7 @@ try {
   await check('slow report switches retain the current content until the new selection is ready', async () => {
     await mount('daily-report')
     await ready()
-    await page.getByRole('button', { name: '预览', exact: true }).click()
+    if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
     const before = await page.locator('.pw-record').boundingBox()
     const hold = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('scope') === 'study')
@@ -478,7 +544,7 @@ try {
     await mount('archive')
     await mount('daily-report')
     await ready()
-    await page.getByRole('button', { name: '预览', exact: true }).click()
+    if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
     const before = await page.locator('.pw-record').boundingBox()
     const generation = holdAPI('/report/generate')
@@ -568,6 +634,205 @@ try {
       assert.equal((await page.locator('.pw-record').innerText()).includes('999'), false, key + ' stale status')
     }
     await page.evaluate(() => { window.setInterval = window.__panelNativeInterval })
+  })
+  await check('task results precede schedule configuration', async () => {
+    for (const key of ['archive', 'session-sync']) {
+      await mount(key)
+      await ready()
+      const result = await page.locator('.pw-record').boundingBox()
+      const timer = await page.getByRole('heading', { name: '定时任务', exact: true }).boundingBox()
+      assert.ok(result.y < timer.y, key + ' result before timer')
+    }
+  })
+  await check('archive classification supports keyboard navigation and keeps focus after the file is classified', async () => {
+    archivePending = [{ key: 'file-1', name: '工作台交互方案与验收记录.md', size: 2048, dateKey: '2026-11-08' }]
+    await mount('archive')
+    const chooser = page.getByRole('button', { name: '选择文件夹' })
+    await chooser.waitFor()
+    await chooser.focus()
+    await page.keyboard.press('ArrowDown')
+    await page.waitForFunction(() => document.activeElement?.textContent === '个人工作台0')
+    await page.keyboard.press('Escape')
+    assert.equal(await chooser.getAttribute('aria-expanded'), 'false')
+    assert.equal(await chooser.evaluate(node => document.activeElement === node), true)
+    await page.keyboard.press('ArrowDown')
+    await page.waitForFunction(() => document.activeElement?.textContent === '个人工作台0')
+    await page.keyboard.press('Enter')
+    await page.getByText('没有待分类文件。', { exact: true }).waitFor()
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '新建文件夹')
+    assert.equal(archivePending.length, 0)
+  })
+  await check('evolution cancels without writes, retains failed input, and updates status after retry', async () => {
+    await mount('evolution')
+    await page.getByRole('heading', { name: evolutionItems[0].title }).waitFor()
+    assert.equal(await page.locator('h1').count(), 1)
+    const item = page.locator('article').first()
+    assert.equal(await item.getByRole('button', { name: '生成发布记录' }).isDisabled(), true)
+    await item.getByRole('button', { name: '记录成功', exact: true }).click()
+    await page.getByLabel('成功结果与验证依据').fill('先取消，不应发送记录。')
+    await page.keyboard.press('Escape')
+    assert.equal(attemptPosts.length, 0)
+    await page.waitForFunction(() => document.activeElement?.textContent === '记录成功')
+    await item.getByRole('button', { name: '记录成功', exact: true }).click()
+    await page.getByLabel('成功结果与验证依据').fill('已完成长报告阅读与批注验证。')
+    failAttempt = true
+    await page.getByRole('button', { name: '保存记录', exact: true }).click()
+    await page.getByRole('alert').filter({ hasText: 'mock-save-failed' }).waitFor()
+    assert.equal(await page.getByLabel('成功结果与验证依据').inputValue(), '已完成长报告阅读与批注验证。')
+    await page.screenshot({ path: join(output, 'evolution-record-error.png') })
+    failAttempt = false
+    await page.getByRole('button', { name: '保存记录', exact: true }).click()
+    await page.getByText('这个状态下没有事项，可切换到其他状态查看。').waitFor()
+    await page.waitForFunction(() => document.activeElement?.textContent === '读取事项')
+    assert.equal(attemptPosts.length, 2)
+    assert.equal(attemptPosts[1].id, 'e1')
+    await page.getByRole('button', { name: /^已完成/ }).click()
+    await page.getByRole('heading', { name: evolutionItems[0].title }).waitFor()
+    assert.equal(await page.locator('article').first().getByRole('button', { name: '生成发布记录' }).isDisabled(), false)
+  })
+  await check('blocked evolution items allow manual success but prevent another failed attempt', async () => {
+    await page.getByRole('button', { name: /^需人工/ }).click()
+    await page.getByRole('heading', { name: evolutionItems[1].title }).waitFor()
+    const item = page.locator('article').first()
+    assert.equal(await item.getByRole('button', { name: '记录失败', exact: true }).isDisabled(), true)
+    assert.equal(await item.getByRole('button', { name: '记录成功', exact: true }).isDisabled(), false)
+    await item.getByRole('button', { name: '记录成功', exact: true }).click()
+    await page.getByLabel('成功结果与验证依据').fill('人工解决后验证通过。')
+    await page.getByRole('button', { name: '取消记录' }).click()
+    assert.equal(attemptPosts.length, 2)
+  })
+  await check('report annotation respects composition input and saves by Enter without losing the document', async () => {
+    await mount('daily-report')
+    await page.getByRole('button', { name: '添加批注', exact: true }).click()
+    const input = page.getByLabel('整篇批注内容')
+    for (const width of [1440, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      const composer = page.locator('.pw-rep-annotations').locator('textarea').locator('..')
+      const save = composer.getByRole('button', { name: '保存', exact: true })
+      const cancel = composer.getByRole('button', { name: '取消', exact: true })
+      await save.scrollIntoViewIfNeeded()
+      assert.equal(await save.evaluate(node => getComputedStyle(node).whiteSpace), 'nowrap')
+      assert.equal(await cancel.evaluate(node => getComputedStyle(node).whiteSpace), 'nowrap')
+      const hint = await composer.getByText('Enter 保存 · Shift+Enter 换行', { exact: true }).boundingBox()
+      assert.ok(hint.y + hint.height <= (await save.boundingBox()).y, 'shortcut hint has its own row')
+      assert.equal(await composer.evaluate(node => getComputedStyle(node).boxShadow), 'none')
+      await page.screenshot({ path: join(output, 'annotation-composer-' + width + '.png') })
+    }
+    await input.fill('保留结论，并补充验证依据。')
+    await input.evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })))
+    assert.equal(annotationPosts.length, 0, 'composition Enter does not submit')
+    await input.press('Enter')
+    await page.locator('.pw-rep-note').getByText('保留结论，并补充验证依据。', { exact: true }).waitFor()
+    assert.equal(annotationPosts.length, 1)
+    assert.equal(annotationPosts[0].scope, 'work')
+    await page.waitForFunction(() => document.activeElement?.textContent === '＋添加批注')
+    assert.equal(await page.locator('.pw-rep-doc').count(), 1)
+    reportAnnotations = []
+  })
+  await check('annotation edit and deletion use visible button groups with cancellable confirmation', async () => {
+    reportAnnotations = [{ id: 'edit-note', kind: 'overall', note: '详情需要写清具体改动和结果。', status: 'open', createdAt: new Date(now).toISOString() }]
+    await mount('archive')
+    await mount('daily-report')
+    await page.setViewportSize({ width: 420, height: 900 })
+    const item = page.locator('.pw-rep-note')
+    await item.getByRole('button', { name: '编辑', exact: true }).waitFor()
+    assert.equal(await item.getByRole('button', { name: '编辑', exact: true }).evaluate(node => getComputedStyle(node).borderTopStyle), 'solid')
+    await item.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.getByLabel('修改批注').fill('保留必要背景，用完整句子说明结果。')
+    await item.getByRole('button', { name: '保存修改', exact: true }).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(output, 'annotation-edit-420.png') })
+    await item.getByRole('button', { name: '保存修改', exact: true }).click()
+    await item.getByText('保留必要背景，用完整句子说明结果。', { exact: true }).waitFor()
+    await item.getByRole('button', { name: '删除', exact: true }).click()
+    await item.getByRole('button', { name: '取消', exact: true }).click()
+    assert.equal(reportAnnotations.length, 1)
+    await item.getByRole('button', { name: '删除', exact: true }).click()
+    await item.getByRole('button', { name: '确认删除', exact: true }).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(output, 'annotation-delete-420.png') })
+    await item.getByRole('button', { name: '确认删除', exact: true }).click()
+    await page.getByText('还没有批注', { exact: true }).waitFor()
+    assert.equal(reportAnnotations.length, 0)
+  })
+  await check('annotation revision stays in the rail, preserves failures and supports successive rounds', async () => {
+    reportAnnotations = [
+      { id: 'pending-1', kind: 'inline', quote: '完成项目功能', note: '补充最终产出。', status: 'open', createdAt: new Date(now).toISOString() },
+      { id: 'old-1', kind: 'overall', note: '按项目组织内容。', status: 'resolved', createdAt: new Date(now).toISOString() },
+    ]
+    await mount('archive')
+    await mount('daily-report')
+    await ready()
+    const button = page.getByRole('button', { name: '按 1 条批注修改报告', exact: true })
+    await button.waitFor()
+    assert.equal(await page.getByText('按项目组织内容。', { exact: true }).count(), 0, 'history collapsed')
+    const pendingCard = page.locator('.pw-rep-note').filter({ hasText: '补充最终产出。' })
+    assert.ok((await pendingCard.boundingBox()).y < (await button.boundingBox()).y, 'revision action follows pending comments')
+    for (const width of [1440, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      await pendingCard.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: join(output, 'annotation-default-' + width + '.png') })
+    }
+    revisionFails = true
+    await button.click()
+    await page.getByRole('alert').filter({ hasText: '修改失败，原文和批注已保留' }).waitFor()
+    assert.equal(await page.getByText('补充最终产出。', { exact: true }).count(), 1)
+    revisionFails = false
+    const request = holdAPI('/report/revise')
+    await button.click()
+    await request.entered
+    assert.ok(await page.getByRole('button', { name: '修改中…', exact: true }).isDisabled())
+    request.release()
+    await page.getByText('产出：已按批注整理。', { exact: true }).waitFor()
+    await page.getByRole('button', { name: /已用于修改的批注 · 2/ }).click()
+    assert.ok((await page.getByRole('button', { name: /已用于修改的批注 · 2/ }).boundingBox()).y > (await page.getByRole('button', { name: '按批注修改报告', exact: true }).boundingBox()).y, 'history follows the revision action')
+    await page.getByText('补充最终产出。', { exact: true }).waitFor()
+    const old = page.locator('.pw-rep-note').filter({ hasText: '按项目组织内容。' })
+    await old.getByRole('button', { name: '重新处理', exact: true }).click()
+    await button.waitFor()
+    assert.equal(revisionPosts[0].sha, 'mock')
+    for (const width of [1440, 1024, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      await button.scrollIntoViewIfNeeded()
+      assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+      await page.screenshot({ path: join(output, 'report-revision-' + width + '.png') })
+    }
+    await button.click()
+    await page.getByRole('button', { name: '按批注修改报告', exact: true }).waitFor()
+    assert.ok(await page.getByRole('button', { name: '按批注修改报告', exact: true }).isDisabled())
+    reportAnnotations = []
+    revisionText = null
+  })
+  await check('all four panels fit wide, middle and narrow containers with real content', async () => {
+    evolution = structuredClone(evolutionItems)
+    for (const width of [1440, 1024, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const key of ['archive', 'session-sync', 'daily-report', 'evolution']) {
+        await mount(key)
+        if (key === 'evolution') await page.getByRole('heading', { name: evolutionItems[0].title }).waitFor()
+        else await ready()
+        await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 0 })
+        assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), key + ' overflow at ' + width)
+        if (key === 'daily-report' && width === 420) {
+          const rail = await page.locator('.pw-rep-rail').boundingBox()
+          const body = await page.locator('.pw-rep-body').boundingBox()
+          assert.ok(Math.abs(rail.width - body.width) <= 1, 'narrow annotation rail fills its container')
+        }
+        await page.screenshot({ path: join(output, key + '-' + width + '.png') })
+        if (key === 'evolution' && width === 420) {
+          await page.getByRole('button', { name: '记录失败', exact: true }).click()
+          await page.getByLabel('失败原因与证据位置').fill('保留输入并检查窄容器下的编辑距离。')
+          await page.getByRole('button', { name: '保存记录' }).scrollIntoViewIfNeeded()
+          await page.screenshot({ path: join(output, 'evolution-editor-420.png') })
+          await page.getByRole('button', { name: '取消记录' }).click()
+        }
+      }
+    }
+    evolution = []
+    await mount('archive')
+    await mount('evolution')
+    await page.getByText('在下方输入文件中填写需求或问题，再点「读取事项」。').waitFor()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 0 })
+    await page.screenshot({ path: join(output, 'evolution-empty-420.png') })
   })
   assert.deepEqual(errors, [], 'browser errors')
   assert.deepEqual(httpErrors, [{ path: '/session-sync/config', status: 400 }, { path: '/session-sync/config', status: 400 }], 'only intentional invalid cron/path requests may fail')

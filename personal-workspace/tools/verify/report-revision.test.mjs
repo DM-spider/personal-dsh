@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import * as fs from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { dirname, join } from 'node:path'
+import { runInNewContext } from 'node:vm'
+
+// 使用真实文件和生产读写流程，只替换模型及期间校验，不访问用户报告。
+const source = await fs.readFile(new URL('../../packages/plugin-daily-report/index.js', import.meta.url), 'utf8')
+const names = ['loadJson', 'saveJson', 'reportDir', 'listDrafts', 'pickDraftName', 'withReportWrite', 'writeReport', 'writeReportUnlocked', 'currentDraft', 'annotationFile', 'emptyAnnotations', 'normalizeForMatch', 'loadAnnotationFile', 'updateAnnotationFile', 'writeModificationNotes', 'readAnnotations', 'annotationBelongsTo', 'normalizeNote', 'annotationPayload', 'annotationTarget', 'createAnnotation', 'createAnnotationUnlocked', 'replaceReportText', 'editAnnotation', 'removeAnnotation', 'annotationInput', 'cleanModelText', 'reviseReport', 'saveDraft', 'saveDraftUnlocked']
+const definitions = names.map(name => {
+  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`))
+  const end = source.indexOf('\n}', start) + 2
+  assert.ok(start >= 0 && end > start, name)
+  return source.slice(start, end)
+}).join('\n')
+const initial = '# 周报\n\n## 本周做了什么\n### 项目甲：已完成\n1. 原文事项。\n\n## 下周计划\n暂无明确计划。\n'
+const revised = initial.replace('原文事项', '修订事项')
+
+async function fixture(t) {
+  const base = new URL('../../../.fixtures/report-revision-', import.meta.url)
+  const dir = await fs.mkdtemp(decodeURIComponent(base.pathname).replace(/^\/([A-Za-z]:)/, '$1'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  let model = async () => ({ text: revised })
+  let failPath = null
+  const calls = []
+  const context = {
+    ...fs, existsSync, dirname, join, randomBytes,
+    rename: async (from, to) => {
+      if (failPath && to.endsWith(failPath)) { failPath = null; throw new Error('mock-write-failure') }
+      return fs.rename(from, to)
+    },
+    sha256: text => createHash('sha256').update(text).digest('hex'),
+    ANNOTATION_LIMIT: 200, ANNOTATION_NOTE_LIMIT: 2000, ANNOTATION_QUOTE_LIMIT: 600, ANNOTATION_BLOCK_LIMIT: 800,
+    pickPeriod: value => value, pickScope: value => value, pickKey: (_period, value) => value,
+    callModelWithRetry: async (...args) => { calls.push(args); return model(...args) },
+  }
+  const api = runInNewContext(`let annotationWriteQueue = Promise.resolve(); let reportWriteQueue = Promise.resolve();\n${definitions}\n({${names.join(',')}})`, context)
+  const cfg = { outputs: [join(dir, 'primary'), join(dir, 'copy')] }
+  const target = { scope: 'work', period: 'weekly', key: '2026-W45' }
+  const args = [cfg, target.scope, target.period, target.key]
+  await api.writeReport(...args, initial, { generatedAt: new Date().toISOString() })
+  const draft = () => api.currentDraft(...args)
+  const annotations = () => api.readAnnotations(...args)
+  const add = async (note = '改为修订事项', kind = 'inline') => api.createAnnotation(cfg, { ...target, sha: (await draft()).sha, kind, quote: '原文事项', note })
+  const revise = async () => api.reviseReport({}, cfg, { ...target, sha: (await draft()).sha })
+  return { api, cfg, args, target, calls, draft, annotations, add, revise, setModel: fn => { model = fn }, failWrite: suffix => { failPath = suffix } }
+}
+
+test('revision edits one report, retains applied notes, and subsequent rounds only use pending notes', async t => {
+  const f = await fixture(t)
+  const note = await f.add()
+  await f.add('只保留真实安排', 'overall')
+  const before = await f.draft()
+  assert.equal((await f.revise()).used, 2)
+  assert.equal((await f.draft()).name, before.name)
+  assert.equal((await f.draft()).drafts.length, 1)
+  assert.equal((await f.draft()).text, revised)
+  assert.equal(await fs.readFile(join(f.cfg.outputs[1], 'work/weekly/2026-W45', before.name), 'utf8'), revised)
+  assert.equal((await f.annotations()).items.filter(item => item.status === 'resolved').length, 2)
+  await f.add('第二轮只修改标题', 'overall')
+  await f.revise()
+  assert.match(f.calls[1][2], /第二轮只修改标题/)
+  assert.doesNotMatch(f.calls[1][2], /只保留真实安排|改为修订事项/)
+  assert.equal((await f.draft()).drafts.length, 1)
+  await f.api.editAnnotation(f.cfg, { ...f.target, id: note.item.id, status: 'open' })
+  assert.equal((await f.annotations()).items.filter(item => item.status === 'open').length, 1)
+})
+
+test('modification document records pending comments immediately and deduplicates whole-document context', async t => {
+  const f = await fixture(t)
+  await f.add('整体精简', 'overall')
+  await f.add('保留产出', 'overall')
+  const draft = await f.draft()
+  const doc = JSON.parse(await fs.readFile(join(draft.dir, 'annotations.json'), 'utf8'))
+  assert.equal(Object.keys(doc.contexts).length, 1)
+  const exported = await fs.readFile(join(draft.dir, '.review/修改说明.md'), 'utf8')
+  assert.match(exported, /待处理/)
+  assert.match(exported, /整体精简/)
+  assert.match(exported, /保留产出/)
+  assert.ok(exported.includes(initial))
+})
+
+test('manual edits retain annotations and independent generation isolates even identical text', async t => {
+  const f = await fixture(t)
+  await f.add()
+  await f.api.saveDraft(...f.args, initial + '\n手动补充。\n')
+  assert.equal((await f.annotations()).items.length, 1)
+  assert.ok((await f.revise()).ok)
+  await f.api.writeReport(...f.args, revised, { generatedAt: new Date().toISOString() })
+  assert.equal((await f.annotations()).items.length, 0)
+  assert.equal((await f.revise()).error, 'no-annotations')
+})
+
+test('model failure leaves original text and pending comments unchanged', async t => {
+  const f = await fixture(t)
+  await f.add()
+  f.setModel(async () => { throw new Error('offline') })
+  assert.equal((await f.revise()).error, 'revision-failed')
+  assert.equal((await f.draft()).text, initial)
+  assert.equal((await f.annotations()).items[0].status, 'open')
+})
+
+test('concurrent text changes or edited comments reject stale model results', async t => {
+  for (const change of ['text', 'comment']) {
+    const f = await fixture(t)
+    const note = await f.add()
+    f.setModel(async () => {
+      if (change === 'text') await f.api.saveDraft(...f.args, '# 手动改过的报告\n')
+      else await f.api.editAnnotation(f.cfg, { ...f.target, id: note.item.id, note: '新意见' })
+      return { text: revised }
+    })
+    assert.equal((await f.revise()).error, change === 'text' ? 'report-changed' : 'annotations-changed')
+    assert.equal((await f.annotations()).items[0].status, 'open')
+    assert.notEqual((await f.draft()).text, revised)
+  }
+})
+
+test('new comments during a revision remain pending for the next round', async t => {
+  const f = await fixture(t)
+  await f.add()
+  f.setModel(async () => { await f.add('新增意见'); return { text: revised } })
+  assert.equal((await f.revise()).used, 1)
+  assert.equal((await f.annotations()).items.find(item => item.note === '新增意见').status, 'open')
+})
+
+test('annotation commit failure rolls back primary and copied report text', async t => {
+  const f = await fixture(t)
+  await f.add()
+  const before = await f.draft()
+  f.failWrite('annotations.json')
+  await assert.rejects(f.revise(), /mock-write-failure/)
+  assert.equal((await f.draft()).text, initial)
+  assert.equal((await f.annotations()).items[0].status, 'open')
+  assert.equal(await fs.readFile(join(f.cfg.outputs[1], 'work/weekly/2026-W45', before.name), 'utf8'), initial)
+})
+
+test('readable export failures report a warning while preserving the original annotation', async t => {
+  const f = await fixture(t)
+  f.failWrite('修改说明.md')
+  const result = await f.add()
+  assert.equal(result.ok, true)
+  assert.match(result.warning, /导出失败/)
+  assert.equal((await f.annotations()).items.length, 1)
+  await f.api.editAnnotation(f.cfg, { ...f.target, id: result.item.id, note: '再次编辑' })
+  assert.match(await fs.readFile(join((await f.draft()).dir, '.review/修改说明.md'), 'utf8'), /再次编辑/)
+})

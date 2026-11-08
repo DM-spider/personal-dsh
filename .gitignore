@@ -3,6 +3,7 @@
 .fixtures/
 .lab/
 .drills/
+/output/playwright/
 **/.report/
 **/.archive/
 **/.evolution/

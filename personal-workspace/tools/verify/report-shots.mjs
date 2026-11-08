@@ -1,6 +1,6 @@
-/** Real browser screenshots of the report panel at three widths.
- * NODE_PATH must include Playwright. --deps points to a directory containing react/react-dom.
- * node report-shots.mjs --deps <dependency project> [--output <screenshots>]
+/** 三种宽度下报告面板真实运行状态的截图。
+ * NODE_PATH 指向 Playwright，--deps 指向包含 react/react-dom 的依赖目录。
+ * 运行：node report-shots.mjs --deps <依赖目录> [--output <截图目录>]
  */
 import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
@@ -118,10 +118,9 @@ const mount = async () => {
 }
 const shot = async (name, width) => {
   await page.setViewportSize({ width, height: width < 600 ? 900 : 1000 })
-  const hack = await page.addStyleTag({ content: '.pw-panel{height:auto!important;overflow:visible!important}' })
   await page.waitForTimeout(150)
-  await page.screenshot({ path: join(output, `${name}-${width}.png`), fullPage: true })
-  await hack.evaluate(node => node.remove())
+  // 保留真实面板高度和滚动边界，不用改样式后的全长截图代替运行状态。
+  await page.screenshot({ path: join(output, `${name}-${width}.png`) })
   console.log(`SHOT ${name} @ ${width}`)
 }
 const ensurePreview = async () => {

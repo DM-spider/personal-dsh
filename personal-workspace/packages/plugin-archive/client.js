@@ -106,6 +106,7 @@ window.__ModuleLoader__.load({
       const [newRoot, setNewRoot] = useState('')
       const [newSource, setNewSource] = useState('')
       const [menuKey, setMenuKey] = useState(null)
+      const pendingAction = useRef(null)
       const [creatingFor, setCreatingFor] = useState(null)
       const [creatingName, setCreatingName] = useState('')
       const [creatingStandalone, setCreatingStandalone] = useState(false)
@@ -229,6 +230,11 @@ window.__ModuleLoader__.load({
         setNote({ tone: 'ok', text: '已归入「' + result.project + '」' })
         await load()
         setBusy('')
+        requestAnimationFrame(() => {
+          const section = pendingAction.current?.closest('section')
+          const next = section?.querySelector('.pw-arc-ghost') || pendingAction.current
+          next?.focus({ preventScroll: true })
+        })
       }, [load])
 
       const roots = (status && status.roots) || []
@@ -336,29 +342,6 @@ window.__ModuleLoader__.load({
 
           h(Notice, { note }),
 
-          h(Section, {
-            title: '定时任务',
-            meta: schedule.enabled && schedule.nextRunAt ? '下次运行：' + when(schedule.nextRunAt) : null,
-            tools: [
-              h('input', {
-                key: 'cron',
-                type: 'text',
-                spellCheck: false,
-                placeholder: '30 18 * * *',
-                value: cronInput,
-                disabled: Boolean(busy),
-                onChange: (event) => setCronInput(event.target.value),
-                onBlur: (event) => { if (event.relatedTarget?.getAttribute('role') !== 'switch') saveCron() },
-                onKeyDown: (event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur()
-                },
-                style: { ...S.time, width: 152, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace' },
-                'aria-label': 'cron 表达式',
-              }),
-              h(Switch, { key: 'switch', checked: schedule.enabled, disabled: Boolean(busy), onChange: toggleSchedule }),
-            ],
-          }),
-
           h(Record, {
             title: '最近归档',
             time: last ? when(last.finishedAt) : null,
@@ -372,7 +355,12 @@ window.__ModuleLoader__.load({
               { label: '重复', value: stats.duplicates || 0 },
               { label: '失败', value: stats.failed || 0, tone: stats.failed ? 'err' : null },
             ] : [],
-            body: last ? issueLines(last.errors) : null,
+            body: [
+              last ? issueLines(last.errors) : null,
+              sources.some(item => item.readable === false)
+                ? h('div', { role: 'alert', style: S.issues }, '部分来源文件夹无法访问，请展开「来源与存储设置」检查路径。')
+                : null,
+            ],
           }),
 
           h(Section, {
@@ -383,6 +371,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 className: 'pw-arc-add',
+                ref: pendingAction,
                 style: S.iconButton,
                 disabled: Boolean(busy),
                 'aria-label': '新建文件夹',
@@ -441,6 +430,14 @@ window.__ModuleLoader__.load({
                               className: 'pw-arc-ghost',
                               style: { ...S.dropdown, opacity: busy === item.key ? 0.6 : 1 },
                               disabled: Boolean(busy),
+                              'aria-expanded': menuKey === item.key,
+                              onKeyDown: event => {
+                                if (event.key !== 'ArrowDown') return
+                                event.preventDefault()
+                                const holder = event.currentTarget.parentElement
+                                setMenuKey(item.key)
+                                requestAnimationFrame(() => holder.querySelector('[data-folder-options] button')?.focus())
+                              },
                               onClick: () => setMenuKey(menuKey === item.key ? null : item.key),
                             },
                             h('span', null, busy === item.key ? '分类中…' : '选择文件夹'),
@@ -449,7 +446,22 @@ window.__ModuleLoader__.load({
                           menuKey === item.key
                             ? h(
                                 'div',
-                                { style: S.menu },
+                                { style: S.menu, 'data-folder-options': true, role: 'group', 'aria-label': '选择分类文件夹',
+                                  onKeyDown: event => {
+                                    const holder = event.currentTarget
+                                    if (event.key === 'Escape') {
+                                      event.preventDefault()
+                                      setMenuKey(null)
+                                      holder.parentElement.querySelector('button')?.focus()
+                                      return
+                                    }
+                                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                                    event.preventDefault()
+                                    const buttons = Array.from(holder.querySelectorAll('button:not(:disabled)'))
+                                    const current = buttons.indexOf(document.activeElement)
+                                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+                                    buttons[next]?.focus()
+                                  } },
                                 projects.map((project) =>
                                   h(
                                     'button',
@@ -511,7 +523,30 @@ window.__ModuleLoader__.load({
                     ),
                   ),
                 )
-              : null,
+              : h('div', { style: S.empty }, status ? '没有待分类文件。' : '正在读取待分类文件…'),
+          }),
+
+          h(Section, {
+            title: '定时任务',
+            meta: schedule.enabled && schedule.nextRunAt ? '下次运行：' + when(schedule.nextRunAt) : null,
+            tools: [
+              h('input', {
+                key: 'cron',
+                type: 'text',
+                spellCheck: false,
+                placeholder: '30 18 * * *',
+                value: cronInput,
+                disabled: Boolean(busy),
+                onChange: (event) => setCronInput(event.target.value),
+                onBlur: (event) => { if (event.relatedTarget?.getAttribute('role') !== 'switch') saveCron() },
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter') event.currentTarget.blur()
+                },
+                style: { ...S.time, width: 152, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace' },
+                'aria-label': 'cron 表达式',
+              }),
+              h(Switch, { key: 'switch', checked: schedule.enabled, disabled: Boolean(busy), onChange: toggleSchedule }),
+            ],
           }),
 
           h('details', { style: S.settings },
@@ -587,9 +622,6 @@ window.__ModuleLoader__.load({
       menuName: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       menuCount: { fontSize: 11, color: C.faint, flex: '0 0 auto' },
       menuDivider: { height: 1, background: C.border, margin: '4px 2px' },
-      syncForm: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
-      syncField: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 },
-      syncLabel: { width: 76, flex: '0 0 76px', fontSize: 12, color: C.dim },
     }
 
     // 面板打开前就预取一次状态，之后再进来直接用缓存渲染，不再闪“正在读取”。
@@ -706,16 +738,6 @@ window.__ModuleLoader__.load({
                 h('div', { style: S.subtitle }, collector ? '收集端' : '上传端 · 最近 ' + config.windowDays + ' 天')),
               h('button', { type: 'button', style: S.primary, disabled: blocked || !config.repository, onClick: run }, running.current || state.busy ? '同步中…' : collector ? '立即拉取' : '立即上传'))),
           h(Notice, { note }),
-          h(Section, {
-            title: '定时任务',
-            meta: config.enabled && state.nextAt ? '下次运行：' + when(state.nextAt) : null,
-            tools: [
-              h('input', { key: 'cron', style: S.cron, 'aria-label': 'cron 表达式', value: cron, spellCheck: false, disabled: blocked, onChange: event => setCronDraft(event.target.value),
-                onBlur: event => { if (event.relatedTarget?.getAttribute('role') !== 'switch') saveCron() }, onKeyDown: event => { if (event.key === 'Enter') event.currentTarget.blur() } }),
-              h(Switch, { key: 'switch', label: '定时同步', checked: config.enabled, disabled: blocked || !config.repository,
-                onChange: () => save({ cron: cron.trim().replace(/\s+/g, ' '), enabled: !config.enabled }) }),
-            ],
-          }),
           h(Record, {
             title: '最近同步',
             time: last ? when(last.endedAt) : null,
@@ -732,6 +754,16 @@ window.__ModuleLoader__.load({
               last && !last.ok ? h('div', { style: S.issues, role: 'alert' }, last.message || '部分来源读取失败，请检查下方设置') : null,
               last?.errors?.length ? h('div', { style: S.issues }, last.errors.map(error => [labels[error.source] || error.source, error.message].filter(Boolean).join('：')).join('；')) : null,
               last?.warnings?.length ? h('div', { style: { ...S.issues, color: C.dim } }, '另有 ' + last.warnings.length + ' 个会话不在项目根目录内，已跳过') : null,
+            ],
+          }),
+          h(Section, {
+            title: '定时任务',
+            meta: config.enabled && state.nextAt ? '下次运行：' + when(state.nextAt) : null,
+            tools: [
+              h('input', { key: 'cron', style: S.cron, 'aria-label': 'cron 表达式', value: cron, spellCheck: false, disabled: blocked, onChange: event => setCronDraft(event.target.value),
+                onBlur: event => { if (event.relatedTarget?.getAttribute('role') !== 'switch') saveCron() }, onKeyDown: event => { if (event.key === 'Enter') event.currentTarget.blur() } }),
+              h(Switch, { key: 'switch', label: '定时同步', checked: config.enabled, disabled: blocked || !config.repository,
+                onChange: () => save({ cron: cron.trim().replace(/\s+/g, ' '), enabled: !config.enabled }) }),
             ],
           }),
           h('section', { className: 'pw-panel-section pw-sync-settings', 'aria-labelledby': 'sync-settings-title', style: S.section },
@@ -776,7 +808,7 @@ window.__ModuleLoader__.load({
         ))
     }
 
-    // Shared panel primitives. Kept identical in both self-contained client bundles.
+    // 共享面板组件：在各插件内独立打包，保持实现一致。
     function createPanelUI(React) {
       const h = React.createElement
       const C = {
@@ -786,21 +818,21 @@ window.__ModuleLoader__.load({
         border: 'var(--dsw-alias-border-l1, rgba(0,0,0,0.08))',
         borderStrong: 'var(--dsw-alias-border-l2, rgba(0,0,0,0.16))',
         text: 'var(--dsw-alias-label-primary, #111827)',
-        dim: 'var(--dsw-alias-label-secondary, #6b7280)',
+        dim: 'var(--dsw-alias-label-secondary, #596579)',
         faint: 'var(--dsw-alias-label-tertiary, rgba(17,24,39,0.45))',
         brand: 'var(--dsw-alias-brand-primary, #2563eb)',
-        ok: 'var(--dsw-alias-state-success-primary, #10b981)',
-        warn: 'var(--dsw-alias-state-warn-primary, #f59e0b)',
-        err: 'var(--dsw-alias-state-error-primary, #ef4444)',
+        ok: 'var(--dsw-alias-state-success-primary, #16804a)',
+        warn: 'var(--dsw-alias-state-warn-primary, #946200)',
+        err: 'var(--dsw-alias-state-error-primary, #c53639)',
       }
       const mono = 'ui-monospace, SFMono-Regular, Consolas, monospace'
       const S = {
         input: { flex: 1, minWidth: 0, border: '1px solid ' + C.border, background: C.base, color: C.text, borderRadius: 8, padding: '0 12px', height: 36, fontSize: 12, fontFamily: 'inherit', boxSizing: 'border-box' },
         root: { height: '100%', overflow: 'auto', scrollbarGutter: 'stable', overflowAnchor: 'none', background: C.layer1, color: C.text, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, containerType: 'inline-size' },
-        shell: { maxWidth: 1040, margin: '0 auto', padding: '36px 36px 64px', boxSizing: 'border-box', width: '100%' },
-        header: { paddingBottom: 24 },
+        shell: { maxWidth: 1120, margin: '0 auto', padding: '32px 36px 64px', boxSizing: 'border-box', width: '100%' },
+        header: { paddingBottom: 16 },
         headerTop: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' },
-        title: { margin: 0, fontSize: 26, fontWeight: 650, letterSpacing: '-0.04em', lineHeight: 1.3 },
+        title: { margin: 0, fontSize: 26, fontWeight: 650, letterSpacing: '-0.025em', lineHeight: 1.3 },
         subtitle: { marginTop: 8, fontSize: 12, color: C.dim, lineHeight: 1.8 },
         metaLine: { marginTop: 8, fontSize: 12, color: C.dim },
         section: { padding: 24, marginBottom: 16, border: '1px solid ' + C.border, borderRadius: 14, background: C.base, minWidth: 0 },
@@ -821,16 +853,19 @@ window.__ModuleLoader__.load({
         pathInput: { flex: 1, minWidth: 0, border: 'none', background: 'transparent', color: C.text, padding: 0, height: 26, fontSize: 13, fontFamily: mono },
         list: { display: 'flex', flexDirection: 'column', gap: 16 },
         empty: { fontSize: 13, color: C.dim, padding: '8px 0', lineHeight: '22px' },
-        settings: { marginTop: 28 },
-        settingsSummary: { cursor: 'pointer', fontSize: 13, fontWeight: 550, color: C.dim, padding: '4px 0 18px', userSelect: 'none' },
+        settings: { marginTop: 24 },
+        settingsSummary: { cursor: 'pointer', fontSize: 13, fontWeight: 550, color: C.dim, padding: '12px 0 18px', userSelect: 'none' },
         statLine: { display: 'flex', gap: '4px 20px', flexWrap: 'wrap', fontSize: 12, color: C.dim, lineHeight: '22px' },
         num: { fontSize: 13, fontWeight: 600, color: C.text, marginLeft: 6, fontVariantNumeric: 'tabular-nums' },
         issues: { fontSize: 12, color: C.text, lineHeight: 1.7, overflowWrap: 'anywhere', borderLeft: '2px solid ' + C.warn, paddingLeft: 8 },
-        note: { position: 'fixed', right: 24, bottom: 24, zIndex: 100, maxWidth: 'min(420px, calc(100% - 48px))', fontSize: 13, lineHeight: '22px', border: '1px solid ' + C.border, padding: '12px 16px', borderRadius: 10, background: C.base, overflowWrap: 'anywhere', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' },
+        note: { minHeight: 22, marginBottom: 8, width: '100%', fontSize: 12, lineHeight: '22px', color: C.dim, overflowWrap: 'anywhere' },
       }
       const css = [
         '.pw-panel *{box-sizing:border-box}',
-        '.pw-panel button,.pw-panel input,.pw-panel select{font-family:inherit}',
+        '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel textarea{font-family:inherit}',
+        '.pw-panel textarea:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
+        '.pw-panel button:not(:disabled):hover{filter:brightness(.97)}',
+        '@media(prefers-reduced-motion:reduce){.pw-panel *{transition:none!important;scroll-behavior:auto!important}}',
         '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary{transition:background .15s,border-color .15s}',
         '.pw-panel :is(button,input,select,summary):focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
         '.pw-panel :is(input,select):focus-visible{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
@@ -893,17 +928,17 @@ window.__ModuleLoader__.load({
         const disabled = busy || !value.trim()
         return h('div', { style: { ...S.pathRow, marginTop: 8 }, className: 'pw-path-row pw-path-add-row' },
           h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field pw-path-add' },
-            h('input', { style: S.pathInput, value, placeholder, 'aria-label': placeholder, spellCheck: false, disabled: busy, onChange: event => onChange(event.target.value), onKeyDown: event => { if (event.key === 'Enter' && !disabled) onAdd() } })),
+            h('input', { style: S.pathInput, value, placeholder, 'aria-label': placeholder, spellCheck: false, disabled: busy, onChange: event => onChange(event.target.value), onKeyDown: event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !disabled) onAdd() } })),
           h('button', { type: 'button', className: 'pw-path-add-button', style: { ...S.fieldAction, color: C.brand }, disabled, onClick: onAdd }, '添加'))
       }
       function Notice({ note }) {
-        if (!note) return null
+        if (!note) return h('div', { style: S.note, 'aria-hidden': true })
         const color = C[note.tone] || C.dim
-        return h('div', { role: 'status', 'aria-live': 'polite', style: { ...S.note, color } }, note.text)
+        return h('div', { role: 'status', 'aria-live': 'polite', style: S.note }, h('span', { role: note.tone === 'err' ? 'alert' : undefined, style: { color: note.tone === 'err' ? C.text : C.dim, borderLeft: '2px solid ' + color, paddingLeft: 8 } }, note.text))
       }
       return { C, styles: S, css, Section, Record, Switch, PathList, AddRow, Notice }
     }
-    // End shared panel primitives.
+    // 共享面板组件结束。
 
     return {
       inject: ['slots'],
