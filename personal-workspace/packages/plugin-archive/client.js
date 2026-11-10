@@ -97,6 +97,7 @@ window.__ModuleLoader__.load({
     const ARC_RULES = [
       '.pw-arc-ghost:hover,.pw-arc-menu-item:hover{background:' + C.layer1 + '}',
       '.pw-arc-add:hover{border-color:' + C.brand + ';color:' + C.brand + '}',
+      '@container (max-width:520px){.pw-arc .pw-sync-field{grid-template-columns:minmax(0,1fr)!important;row-gap:6px!important}.pw-arc .pw-sync-form{gap:16px!important}}',
     ].join('\n')
 
     function Workbench() {
@@ -622,6 +623,9 @@ window.__ModuleLoader__.load({
       menuName: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       menuCount: { fontSize: 11, color: C.faint, flex: '0 0 auto' },
       menuDivider: { height: 1, background: C.border, margin: '4px 2px' },
+      syncForm: { display: 'flex', flexDirection: 'column', gap: 18, marginTop: 16, maxWidth: 880 },
+      syncField: { display: 'grid', gridTemplateColumns: '96px minmax(0, 1fr)', alignItems: 'center', columnGap: 20, rowGap: 8, minWidth: 0 },
+      syncLabel: { fontSize: 13, fontWeight: 500, color: C.dim, lineHeight: '22px' },
     }
 
     // 面板打开前就预取一次状态，之后再进来直接用缓存渲染，不再闪“正在读取”。
@@ -769,10 +773,10 @@ window.__ModuleLoader__.load({
           h('section', { className: 'pw-panel-section pw-sync-settings', 'aria-labelledby': 'sync-settings-title', style: S.section },
             h('h2', { id: 'sync-settings-title', style: { ...S.sectionTitle, marginBottom: 12 } }, '同步设置'),
             h('div', { style: S.syncForm, className: 'pw-sync-form' },
-                h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-role', style: S.syncLabel }, '本机角色'),
-                  h('select', { id: 'sync-role', value: config.role, disabled: blocked, style: { ...S.input, background: C.layer1, fontFamily: 'inherit', flex: '0 1 160px', width: 160 }, onChange: event => save({ role: event.target.value }) },
+                h('div', { style: S.syncField, className: 'pw-sync-field' }, h('label', { htmlFor: 'sync-role', style: S.syncLabel }, '本机角色'),
+                  h('select', { id: 'sync-role', value: config.role, disabled: blocked, style: { ...S.input, background: C.layer1, fontFamily: 'inherit', flex: '0 0 auto', width: 168, justifySelf: 'start' }, onChange: event => save({ role: event.target.value }) },
                     h('option', { value: 'collector' }, '收集端'), h('option', { value: 'uploader' }, '上传端'))),
-                !collector ? h('div', { style: S.syncField }, h('label', { htmlFor: 'sync-window', style: S.syncLabel }, '采集范围'),
+                !collector ? h('div', { style: S.syncField, className: 'pw-sync-field' }, h('label', { htmlFor: 'sync-window', style: S.syncLabel }, '采集范围'),
                   h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
                     h('input', { id: 'sync-window', type: 'number', min: 1, max: 365, step: 1, inputMode: 'numeric', 'aria-label': '采集天数',
                       style: { ...S.input, width: 96, flex: '0 0 96px', background: C.layer1 },
@@ -790,13 +794,13 @@ window.__ModuleLoader__.load({
                       },
                       onKeyDown: event => { if (event.key === 'Enter') event.currentTarget.blur() } }),
                     h('span', { style: { fontSize: 12, color: C.dim } }, '天'))) : null,
-                h('div', { style: S.syncField },
+                h('div', { style: S.syncField, className: 'pw-sync-field' },
                   h('span', { style: S.syncLabel }, '会话仓库'),
-                  h('div', { style: { flex: 1, minWidth: 0 } }, config.repository
+                  h('div', { style: { minWidth: 0 } }, config.repository
                     ? h(PathList, { rows: [{ path: config.repository }], busy: blocked, onRemove: () => save({ repository: '', enabled: false }) })
                     : h(AddRow, { value: newRepository, placeholder: '填写会话仓库目录', busy: blocked, onChange: setNewRepository, onAdd: addRepository })))),
-            config.role === 'uploader' ? h('div', { className: 'pw-sync-sources', style: { marginTop: 16, paddingTop: 12, borderTop: '1px solid ' + C.border } },
-                h('h2', { style: { ...S.sectionTitle, marginBottom: 8 } }, '会话来源'),
+            config.role === 'uploader' ? h('div', { className: 'pw-sync-sources', 'aria-labelledby': 'sync-sources-title', style: { marginTop: 28, paddingTop: 20, borderTop: '1px solid ' + C.border, maxWidth: 880 } },
+                h('h3', { id: 'sync-sources-title', style: { ...S.sectionTitle, marginBottom: 12 } }, '会话来源'),
                 h('div', { style: S.list, className: 'pw-path-list' }, config.sources.map((source, index) => h('div', { key: source.kind + ':' + source.path, style: S.pathRow, className: 'pw-path-row pw-source-row' },
                   h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
                     h('span', { style: S.fieldPath }, source.kind === 'dsh' ? 'DSH 会话记录' : source.path)),

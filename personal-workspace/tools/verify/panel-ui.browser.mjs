@@ -235,9 +235,17 @@ try {
     assert.equal(repositorySurface, sourceSurface)
     await page.getByPlaceholder('填写会话目录').blur()
     assert.equal(await page.getByRole('heading', { name: '本机与仓库', exact: true }).count(), 0)
-    const syncFormHeight = (await page.locator('.pw-sync-form').boundingBox()).height
-    // 132 allows for font-metric differences between Chrome builds; an extra row would add ~42px.
-    assert.ok(syncFormHeight <= 132, 'desktop form stays compact')
+    const wideFields = await page.locator('.pw-sync-form .pw-sync-field').evaluateAll(nodes => nodes.map(node => {
+      const label = node.children[0].getBoundingClientRect()
+      const control = node.children[1].getBoundingClientRect()
+      return { gap: control.left - label.right, centerDelta: Math.abs(label.top + label.height / 2 - (control.top + control.height / 2)), stacked: control.top >= label.bottom - 1 }
+    }))
+    assert.equal(wideFields.length, 3, 'uploader settings show role, range and repository')
+    wideFields.forEach((row, index) => {
+      assert.equal(row.stacked, false, 'wide windows keep label ' + index + ' beside its control')
+      assert.ok(row.gap >= 12, 'label ' + index + ' keeps its distance from the control: ' + row.gap)
+      assert.ok(row.centerDelta <= 2, 'label ' + index + ' centers on its own control: ' + row.centerDelta)
+    })
     await page.locator('.pw-sync-settings').screenshot({ path: join(output, 'session-uploader-settings.png') })
     assert.equal(await page.locator('.pw-source-row [role="switch"]').count(), 0)
     assert.equal(await page.getByRole('switch', { name: '定时同步', exact: true }).count(), 1)
@@ -380,7 +388,16 @@ try {
       assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), key + ' horizontal overflow')
       if (key === 'session-sync') {
         await configAction(() => page.getByLabel('本机角色', { exact: true }).selectOption('uploader'))
-        assert.ok((await page.locator('.pw-sync-form').boundingBox()).height <= 160, 'narrow form stays compact')
+        const narrowFields = await page.locator('.pw-sync-form .pw-sync-field').evaluateAll(nodes => nodes.map(node => {
+          const label = node.children[0].getBoundingClientRect()
+          const control = node.children[1].getBoundingClientRect()
+          return { stacked: control.top >= label.bottom - 1, leading: Math.abs(control.left - label.left), gap: control.top - label.bottom }
+        }))
+        narrowFields.forEach((row, index) => {
+          assert.equal(row.stacked, true, 'narrow windows stack label ' + index + ' above its control')
+          assert.ok(row.leading <= 1, 'stacked control ' + index + ' starts at the label edge')
+          assert.ok(row.gap >= 4, 'stacked label ' + index + ' keeps a readable gap: ' + row.gap)
+        })
         assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'narrow settings overflow')
         await page.locator('.pw-sync-settings').screenshot({ path: join(output, 'session-settings-narrow.png') })
         await configAction(() => page.getByLabel('本机角色', { exact: true }).selectOption('collector'))
