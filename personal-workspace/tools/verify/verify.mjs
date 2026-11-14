@@ -118,16 +118,6 @@ async function main() {
       const info = await stat(icon)
       record(name + ' · icon', info.size <= 256 * 1024 && info.size > 0, info.size + ' B')
     }
-    // Windows PowerShell 5.1 用 ANSI 读无 BOM 的脚本；中文注释会让解析直接失败。
-    const toolsDir = join(dir, 'tools')
-    if (existsSync(toolsDir)) {
-      for (const file of await readdir(toolsDir)) {
-        if (!file.endsWith('.ps1')) continue
-        const buffer = await readFile(join(toolsDir, file))
-        const hasBom = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
-        record(name + ' · ' + file + ' BOM', hasBom, hasBom ? '' : '缺少 UTF-8 BOM，PowerShell 5.1 会解析失败')
-      }
-    }
   }
   finish()
 }

@@ -18,6 +18,10 @@ window.__ModuleLoader__.load({
     const STATUS_LABEL = { todo: '待处理', planned: '已出方案', attempting: '尝试中', blocked: '需人工', done: '已完成', removed: '已移除' }
     const STATUS_COLOR = { todo: C.dim, planned: C.brand, attempting: C.warn, blocked: C.err, done: C.ok, removed: C.dim }
 
+    function postJson(url, body) {
+      return callJson(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? '{}' : JSON.stringify(body) })
+    }
+
     async function callJson(url, init) {
       try {
         const res = await fetch(url, init)
@@ -60,24 +64,20 @@ window.__ModuleLoader__.load({
 
       const scan = useCallback(async () => {
         setBusy('scan')
-        const result = await callJson(SCAN_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+        const result = await postJson(SCAN_URL)
         setBusy('')
         if (!result.ok) {
           showMessage('读取事项失败：' + (result.error || ''), true)
           return
         }
-        showMessage('新增 ' + result.added + ' 条，更新 ' + result.updated + ' 条，共 ' + result.total + ' 条')
+        setMessage('')
         await load()
       }, [load])
 
       const verify = useCallback(async () => {
         setBusy('verify')
-        setMessage('正在验证插件包…')
-        const result = await callJson(VERIFY_URL, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: '{}',
-        })
+        setMessage('')
+        const result = await postJson(VERIFY_URL)
         setBusy('')
         if (result && typeof result.total === 'number') {
           setTone(result.ok ? 'ok' : 'err')
@@ -93,14 +93,11 @@ window.__ModuleLoader__.load({
 
       const makePlan = useCallback(
         async (item) => {
-          setBusy(item.id)
-          const result = await callJson(PLAN_URL, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: item.id }),
-          })
+          setBusy('plan:' + item.id)
+          setMessage('')
+          const result = await postJson(PLAN_URL, { id: item.id })
           setBusy('')
-          showMessage(result.ok ? '方案已写入：' + result.planPath : '生成方案失败：' + (result.error || ''), !result.ok)
+          if (!result.ok) showMessage('生成方案失败：' + (result.error || ''), true)
           await load()
         },
         [load],
@@ -108,13 +105,9 @@ window.__ModuleLoader__.load({
 
       const releaseItem = useCallback(
         async (item) => {
-          setBusy(item.id)
-          setMessage('正在生成发布记录…')
-          const result = await callJson(RELEASE_URL, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: item.id }),
-          })
+          setBusy('release:' + item.id)
+          setMessage('')
+          const result = await postJson(RELEASE_URL, { id: item.id })
           setBusy('')
           if (!result.ok) {
             setTone('err')
@@ -149,15 +142,12 @@ window.__ModuleLoader__.load({
         setBusy(draft.id)
         setRecordError('')
         try {
-          const result = await callJson(ATTEMPT_URL, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: draft.id, outcome: draft.outcome, note: draft.note }),
-          })
+          const result = await postJson(ATTEMPT_URL, { id: draft.id, outcome: draft.outcome, note: draft.note })
           if (!result.ok) {
             setRecordError(result.error === 'attempts-exhausted' ? '失败次数已达上限，请人工处理；本次输入已保留。' : '记录失败：' + (result.error || '') + '，可以重试。')
             return
           }
-          showMessage('已记录' + (draft.outcome === 'success' ? '成功' : '失败'))
+          setMessage('')
           await load()
           closeRecord()
         } finally {
@@ -208,14 +198,14 @@ window.__ModuleLoader__.load({
                   h('div', { style: S.itemFoot },
                     h('span', { style: S.meta }, exhausted ? '失败次数已达上限；人工解决后仍可记录成功' : '失败 ' + attempts.filter(attempt => attempt.outcome === 'failure').length + ' / ' + (status.maxAttempts || 2) + ' 次'),
                     h('div', { style: S.actions },
-                      h('button', { type: 'button', style: S.ghost, disabled: inactive, onClick: () => makePlan(item) }, item.planPath ? '更新方案' : '生成方案'),
+                      h('button', { type: 'button', style: S.ghost, disabled: inactive, onClick: () => makePlan(item) }, busy === 'plan:' + item.id ? '生成中…' : item.planPath ? '更新方案' : '生成方案'),
                       ...['success', 'failure'].map(outcome => h('button', { key: outcome, type: 'button', style: S.ghost,
                         disabled: inactive || (exhausted && outcome === 'failure') || item.status === 'done', onClick: event => {
                           recordTrigger.current = event.currentTarget
                           setRecordError('')
                           setDraft({ id: item.id, outcome, note: '' })
                         } }, outcome === 'success' ? '记录成功' : '记录失败')),
-                      h('button', { type: 'button', style: S.ghost, disabled: inactive || !attempts.some(attempt => attempt.outcome === 'success'), onClick: () => releaseItem(item) }, '生成发布记录'))),
+                      h('button', { type: 'button', style: S.ghost, disabled: inactive || !attempts.some(attempt => attempt.outcome === 'success'), onClick: () => releaseItem(item) }, busy === 'release:' + item.id ? '生成中…' : '生成发布记录'))),
                   editing ? h('form', { style: S.composer, onSubmit: record, 'aria-label': '记录尝试结果' },
                     h('label', { htmlFor: 'evolution-attempt-note', style: S.sectionTitle }, draft.outcome === 'success' ? '成功结果与验证依据' : '失败原因与证据位置'),
                     h('textarea', { id: 'evolution-attempt-note', autoFocus: true, rows: 4, maxLength: 1000, style: S.textarea, value: draft.note, disabled: Boolean(busy),
@@ -374,6 +364,7 @@ window.__ModuleLoader__.load({
         return h('div', { style: S.list, className: 'pw-path-list' }, rows.map(row => h('div', { key: row.key || row.path, style: S.pathRow, className: 'pw-path-row' },
           h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
             h('span', { style: S.fieldPath }, row.path),
+            row.inactive ? h('span', { style: { fontSize: 12, color: C.dim, flex: '0 0 auto' } }, '未启用') :
             row.readable === false ? h('span', { style: { fontSize: 12, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null),
           row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + row.path, disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
       }

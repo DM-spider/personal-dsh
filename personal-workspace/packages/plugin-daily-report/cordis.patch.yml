@@ -2,6 +2,6 @@
     - id: daily-report
       name: '@local/plugin-daily-report'
       config:
-        dataRoot: 'D:\WorkingSet\PersonalDeepSeekHarness\.data'
-        root: 'D:\WorkingSet\PersonalDeepSeekHarness\.data\reports'
+        dataRoot: '/Users/jerrywork/Developer/PersonalDeepSeekHarness/.data'
+        root: '/Users/jerrywork/Developer/PersonalDeepSeekHarness/.data/reports'
         maxSessions: 200

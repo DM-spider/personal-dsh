@@ -48,23 +48,9 @@ function cleanUserText(text) {
     .trim()
 }
 
-function statsOf(turns) {
-  return {
-    turns: turns.length,
-    completed: turns.filter((turn) => turn.endKind === 'completed').length,
-    aborted: turns.filter((turn) => turn.endKind === 'aborted' || turn.endKind === 'interrupted').length,
-    errored: turns.filter((turn) => turn.endKind === 'error' || turn.endKind === 'blocked').length,
-    running: turns.filter((turn) => turn.endKind === null).length,
-    toolCalls: turns.reduce((sum, turn) => sum + turn.actions.length, 0),
-    errors: turns.reduce((sum, turn) => sum + turn.errors.length, 0),
-  }
+function newTurn(at) {
+  return { startedAt: at, endedAt: null, endKind: null, requests: [], actions: [], results: [], errors: [] }
 }
-
-function newTurn(at, index) {
-  return { index, startedAt: at, endedAt: null, endKind: null, requests: [], actions: [], results: [], errors: [] }
-}
-
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 
 /**
  * 解析一个会话文件的全文；窗口内没有事件就返回 null。
@@ -77,12 +63,10 @@ function parseSessionText(text, path, window) {
   let current = null
   let sessionId = ''
   let cwd = ''
-  let firstAt = null
-  const products = new Map()
 
   const ensure = (at) => {
     if (!current) {
-      current = newTurn(at, turns.length + 1)
+      current = newTurn(at)
       turns.push(current)
     }
     return current
@@ -100,7 +84,6 @@ function parseSessionText(text, path, window) {
     if (at === null) continue
     if (row.sessionId) sessionId = String(row.sessionId)
     if (row.cwd) cwd = String(row.cwd)
-    if (firstAt === null) firstAt = at
     if (row.isSidechain === true) continue
     if (at < window.start || at >= window.end) continue
 
@@ -110,7 +93,7 @@ function parseSessionText(text, path, window) {
     if (row.type === 'user') {
       const requestText = cleanUserText(textOfBlocks(blocks))
       if (requestText) {
-        current = newTurn(at, turns.length + 1)
+        current = newTurn(at)
         current.requests.push({ text: clip(requestText, 500), seq: row.uuid || null, at })
         turns.push(current)
         continue
@@ -138,9 +121,6 @@ function parseSessionText(text, path, window) {
       const name = String(block.name || '')
       const args = block.input && typeof block.input === 'object' ? block.input : {}
       turn.actions.push({ name, args, callId: block.id || '' })
-      if (WRITE_TOOLS.has(name) && typeof args.file_path === 'string') {
-        products.set(args.file_path, (products.get(args.file_path) || 0) + 1)
-      }
     }
     // 没有工具调用 = 这一轮说完了。
     if (toolUses.length === 0) {
@@ -174,12 +154,7 @@ function parseSessionText(text, path, window) {
     source: 'claude',
     title,
     cwd,
-    createdAt: firstAt,
     turns: kept,
-    stats: statsOf(kept),
-    products: [...products.entries()].map(([path, times]) => ({ path, times })),
-    firstAt: kept[0].startedAt,
-    lastAt: Math.max(...kept.map((turn) => turn.endedAt || turn.startedAt)),
   }
 }
 
@@ -201,11 +176,11 @@ function outsideWindow(text, window) {
 
 /**
  * 收集一个时间窗内的 Claude Code 会话。
- * @param {{root:string, start:number, end:number, maxFiles?:number}} options
+ * @param {{root:string, start:number, end:number}} options
  */
 export async function collectClaudeRange(options) {
   const { root, start, end } = options
-  const limit = options.maxFiles || 400
+  const limit = 400
   const window = { start, end }
   const sessions = []
   let scanned = 0
@@ -216,7 +191,7 @@ export async function collectClaudeRange(options) {
   try {
     projects = await readdir(root, { withFileTypes: true })
   } catch (_error) {
-    return { sessions: [], root, files: 0, scanned: 0, unreadable: [{ path: root, message: '目录不可读' }] }
+    return { sessions: [], root, files: 0, unreadable: [{ path: root, message: '目录不可读' }] }
   }
 
   const candidates = []
@@ -255,5 +230,5 @@ export async function collectClaudeRange(options) {
     if (session) sessions.push(session)
   }
 
-  return { sessions, root, files, scanned, unreadable }
+  return { sessions, root, files, unreadable }
 }

@@ -42,10 +42,10 @@ const WORKSPACE_ROOT = findWorkspaceRoot(fileURLToPath(new URL('.', import.meta.
 function findProfileDir() {
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
   const profilesDir = join(home, 'profiles')
-  const candidates = []
-  if (process.env.DSH_PROFILE) candidates.push(join(profilesDir, process.env.DSH_PROFILE))
+  const candidates = new Set()
+  if (process.env.DSH_PROFILE) candidates.add(join(profilesDir, process.env.DSH_PROFILE))
   try {
-    for (const name of readdirSync(profilesDir)) candidates.push(join(profilesDir, name))
+    for (const name of readdirSync(profilesDir)) candidates.add(join(profilesDir, name))
   } catch (_error) {
     /* 没有 profiles 目录 */
   }
@@ -136,9 +136,7 @@ function parseSections(text) {
     }
     if (current) current.body.push(line)
   }
-  return sections
-    .map((section) => ({ title: section.title, body: section.body.join('\n').trim() }))
-    .filter((section) => section.title.length > 0)
+  return sections.map((section) => ({ title: section.title, body: section.body.join('\n').trim() }))
 }
 
 async function readState(p) {
@@ -160,16 +158,13 @@ async function writeState(p, state) {
 
 async function ensureInputs(p) {
   await mkdir(p.root, { recursive: true })
-  const created = []
   for (const input of p.inputs) {
     try {
       await readFile(input.path, 'utf8')
     } catch (_error) {
       await writeFile(input.path, input.template, 'utf8')
-      created.push(input.file)
     }
   }
-  return created
 }
 
 async function scan(p) {
@@ -301,9 +296,13 @@ function planText(item, workspace, dataRoot) {
   ].join('\n')
 }
 
-async function plan(p, id) {
+async function loadItem(p, id) {
   const state = await readState(p)
-  const item = state.items.find((entry) => entry.id === id)
+  return { state, item: state.items.find((entry) => entry.id === id) }
+}
+
+async function plan(p, id) {
+  const { state, item } = await loadItem(p, id)
   if (!item) return { ok: false, error: 'item-not-found' }
   await mkdir(p.plans, { recursive: true })
   const path = join(p.plans, `${id}.md`)
@@ -320,8 +319,7 @@ async function plan(p, id) {
  * 只记录，不安装、不重启——安装动作由人（或受控执行器）显式执行。
  */
 async function release(p, id) {
-  const state = await readState(p)
-  const item = state.items.find((entry) => entry.id === id)
+  const { state, item } = await loadItem(p, id)
   if (!item) return { ok: false, error: 'item-not-found' }
   if (item.attempts.filter((entry) => entry.outcome === 'success').length === 0) {
     return { ok: false, error: 'no-successful-attempt' }
@@ -347,7 +345,7 @@ async function release(p, id) {
   try {
     manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   } catch (_error) {
-    manifest = null
+    /* 没有发布记录时按 unknown 展示 */
   }
   const at = new Date().toISOString()
   if (!Array.isArray(item.releases)) item.releases = []
@@ -366,9 +364,9 @@ async function release(p, id) {
   return { ok: true, item, manifestPath, manifest }
 }
 
-async function attempt(p, id, outcome, note) {  if (outcome !== 'success' && outcome !== 'failure') return { ok: false, error: 'bad-outcome' }
-  const state = await readState(p)
-  const item = state.items.find((entry) => entry.id === id)
+async function attempt(p, id, outcome, note) {
+  if (outcome !== 'success' && outcome !== 'failure') return { ok: false, error: 'bad-outcome' }
+  const { state, item } = await loadItem(p, id)
   if (!item) return { ok: false, error: 'item-not-found' }
   if (item.status === 'done') return { ok: false, error: 'already-done' }
   const failures = item.attempts.filter((entry) => entry.outcome === 'failure').length

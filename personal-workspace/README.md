@@ -1,6 +1,6 @@
 # 个人工作平台 · 插件工作区
 
-基于 dsh 桌面版，提供归档、会话、报告和自进化四个板块。顶栏导航由独立插件注册，各板块可分别启停。
+基于 dsh 桌面版，提供归档、会话、报告和自进化四个板块。侧栏 PDSH 分组由独立插件注册，各板块可分别启停。
 
 ## 源码与配置
 
@@ -9,7 +9,7 @@
 | `plugin-archive` | 文档归档及独立的 `session-sync` 模块 | `cordis.patch.yml`、面板设置 |
 | `plugin-daily-report` | 工作与学习的日报、周报、月报及批注 | `cordis.patch.yml`、面板设置 |
 | `plugin-evolution` | 需求、问题、方案和尝试记录 | `cordis.patch.yml` |
-| `plugin-workspace-nav` | 汇总各插件注册的顶栏入口 | `cordis.patch.yml` |
+| `plugin-workspace-nav` | 汇总各插件注册的侧栏入口 | `cordis.patch.yml` |
 
 插件通过宿主 `plugin_manager` 的 `install_bundle` 安装，目标为包目录绝对路径。不要直接修改宿主 profile 的包清单。各插件独立打包，不跨插件导入内部实现。
 
@@ -23,6 +23,7 @@
 - [报告设计](docs/报告设计.md)：采集、生成、保存和批注边界。
 - [报告规则](docs/报告规则.md)：日报项目结构、周月报两章结构、事实与表达规范。
 - [报告批注方案](docs/报告批注方案.md)：单篇修改和修改说明的保存方式。
+- [会话与报告项目模型方案](docs/会话与报告项目模型方案.md)：Git 会话目录按分类、项目、会话组织；日报按项目汇总本机与已下载会话。
 - [前端设计契约](docs/前端设计契约.md)：当前面板布局、样式与交互约定。
 
 报告中的“立即生成”独立读取资料与当前规则，不读取历史批注；“按批注修改报告”仅处理当前报告的待修改批注，并更新同一份正文。手改报告仍受原有生成保护，不批量重写历史稿件。
@@ -33,14 +34,14 @@
 
 以下命令从仓库根目录执行，需要可用的 Node.js：
 
-```powershell
+```bash
 node personal-workspace/tools/verify/verify.mjs --workspace personal-workspace
 node --test personal-workspace/tools/verify/*.test.mjs
 ```
 
 浏览器夹具需要外部临时依赖项目中的 React、React DOM 和可通过 `NODE_PATH` 加载的 Playwright：
 
-```powershell
+```bash
 node personal-workspace/tools/verify/panel-ui.browser.mjs --deps <依赖项目绝对路径> --output output/playwright/panels
 node personal-workspace/tools/verify/report-shots.mjs --deps <依赖项目绝对路径> --output output/playwright/reports
 node personal-workspace/tools/verify/workspace-nav.browser.mjs --deps <依赖项目绝对路径>

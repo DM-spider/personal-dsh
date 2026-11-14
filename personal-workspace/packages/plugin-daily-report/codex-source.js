@@ -57,20 +57,8 @@ function messageText(payload) {
     .trim()
 }
 
-function statsOf(turns) {
-  return {
-    turns: turns.length,
-    completed: turns.filter((turn) => turn.endKind === 'completed').length,
-    aborted: turns.filter((turn) => turn.endKind === 'aborted' || turn.endKind === 'interrupted').length,
-    errored: turns.filter((turn) => turn.endKind === 'error' || turn.endKind === 'blocked').length,
-    running: turns.filter((turn) => turn.endKind === null).length,
-    toolCalls: turns.reduce((sum, turn) => sum + turn.actions.length, 0),
-    errors: turns.reduce((sum, turn) => sum + turn.errors.length, 0),
-  }
-}
-
-function newTurn(at, index) {
-  return { index, startedAt: at, endedAt: null, endKind: null, internal: false, requests: [], actions: [], results: [], errors: [] }
+function newTurn(at) {
+  return { startedAt: at, endedAt: null, endKind: null, internal: false, requests: [], actions: [], results: [], errors: [] }
 }
 
 /**
@@ -89,11 +77,10 @@ async function parseRollout(path, window) {
   let current = null
   let sessionId = ''
   let cwd = ''
-  let firstAt = null
 
   const ensure = (at) => {
     if (!current) {
-      current = newTurn(at, turns.length + 1)
+      current = newTurn(at)
       turns.push(current)
     }
     return current
@@ -114,7 +101,6 @@ async function parseRollout(path, window) {
     if (row.type === 'session_meta') {
       sessionId = String(payload.id || payload.session_id || '')
       cwd = String(payload.cwd || '')
-      firstAt = firstAt === null ? at : firstAt
       continue
     }
     if (at < window.start || at >= window.end) continue
@@ -123,7 +109,7 @@ async function parseRollout(path, window) {
       const kind = String(payload.type || '')
       if (kind === 'task_started') {
         const trigger = payload.turn_attribution && payload.turn_attribution.turn_trigger
-        current = newTurn(at, turns.length + 1)
+        current = newTurn(at)
         // guardian_review 之类是 Codex 自己的内部审查轮，不算用户工作，整轮丢弃。
         current.internal = trigger === 'guardian_review'
         turns.push(current)
@@ -198,12 +184,7 @@ async function parseRollout(path, window) {
     source: 'codex',
     title,
     cwd,
-    createdAt: firstAt,
     turns: kept,
-    stats: statsOf(kept),
-    products: [],
-    firstAt: kept[0].startedAt,
-    lastAt: Math.max(...kept.map((turn) => turn.endedAt || turn.startedAt)),
   }
 }
 
@@ -243,5 +224,5 @@ export async function collectCodexRange(options) {
     }
   }
 
-  return { sessions, root, files: found, scanned: found, unreadable }
+  return { sessions, root, files: found, unreadable }
 }

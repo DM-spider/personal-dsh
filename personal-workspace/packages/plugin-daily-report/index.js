@@ -14,16 +14,16 @@
  *  - 手改过的稿子不覆盖，另存新版本。
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { constants, existsSync } from 'node:fs'
+import { access, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectClaudeRange } from './claude-source.js'
 import { collectCodexRange } from './codex-source.js'
-import { matchProject } from './project-scope.js'
+import { containsPath, localProjectResolver, matchProject, migrateProjects, normalizeProjectRoots, normalizeProjects, projectNameKey } from './project-scope.js'
 import { DEFAULT_CRONS, parseCron, nextCronAt, normalizeSchedules, runDueTasks } from './report-schedule.js'
-import { collectArchiveRange, collectWorkBuddyRange, mergeSessionEntries } from './sync-source.js'
+import { archiveRootOf, collectArchiveRange, collectWorkBuddyRange, mergeSessionEntries } from './sync-source.js'
 import { refreshArchive } from './sync-git.js'
 
 export const inject = ['sessionQuery', 'webServer']
@@ -39,6 +39,7 @@ const ANNOTATION_QUOTE_LIMIT = 600
 const ANNOTATION_BLOCK_LIMIT = 800
 const TZ = 'Asia/Shanghai'
 const DAY = 86_400_000
+const SHANGHAI_OFFSET = 8 * 60 * 60 * 1000
 const MAX_TURNS_PER_SESSION = 400
 const MAX_SESSIONS = 200
 const MAX_ROOTS = 8
@@ -68,46 +69,50 @@ function dayStart(key) {
   return new Date(`${key}T00:00:00+08:00`).getTime()
 }
 
+function shanghaiDate(ms) {
+  return new Date(ms + SHANGHAI_OFFSET)
+}
+
 function weekdayOf(ms) {
-  return WEEKDAYS[new Date(ms).getDay()]
+  return WEEKDAYS[shanghaiDate(ms).getUTCDay()]
 }
 
 function isoWeekOf(ms) {
-  const at = new Date(ms)
-  const thursday = new Date(at.getFullYear(), at.getMonth(), at.getDate())
-  thursday.setDate(thursday.getDate() - ((thursday.getDay() + 6) % 7) + 3)
-  const firstThursday = new Date(thursday.getFullYear(), 0, 4)
-  firstThursday.setDate(firstThursday.getDate() - ((firstThursday.getDay() + 6) % 7) + 3)
+  const at = shanghaiDate(ms)
+  const thursday = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()))
+  thursday.setUTCDate(thursday.getUTCDate() - ((thursday.getUTCDay() + 6) % 7) + 3)
+  const firstThursday = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 4))
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - ((firstThursday.getUTCDay() + 6) % 7) + 3)
   const week = 1 + Math.round((thursday.getTime() - firstThursday.getTime()) / (7 * DAY))
-  return { year: thursday.getFullYear(), week }
+  return { year: thursday.getUTCFullYear(), week }
 }
 
 function weekStart(year, week) {
-  const jan4 = new Date(year, 0, 4)
-  const monday = new Date(year, 0, 4 - ((jan4.getDay() + 6) % 7))
-  monday.setDate(monday.getDate() + (week - 1) * 7)
-  monday.setHours(0, 0, 0, 0)
-  return monday.getTime()
+  const jan4 = new Date(Date.UTC(year, 0, 4))
+  const monday = new Date(Date.UTC(year, 0, 4 - ((jan4.getUTCDay() + 6) % 7)))
+  monday.setUTCDate(monday.getUTCDate() + (week - 1) * 7)
+  monday.setUTCHours(0, 0, 0, 0)
+  return monday.getTime() - SHANGHAI_OFFSET
 }
 
 function monthStart(year, month) {
-  return new Date(year, month - 1, 1, 0, 0, 0, 0).getTime()
+  return Date.UTC(year, month - 1, 1) - SHANGHAI_OFFSET
 }
 
 function spanLabel(start, end) {
-  const from = new Date(start)
-  const to = new Date(end - DAY)
-  const sameYear = from.getFullYear() === to.getFullYear()
-  const head = (sameYear ? '' : from.getFullYear() + '年') + (from.getMonth() + 1) + '月' + from.getDate() + '日'
-  const tail = (sameYear ? '' : to.getFullYear() + '年') + (to.getMonth() + 1) + '月' + to.getDate() + '日'
+  const from = shanghaiDate(start)
+  const to = shanghaiDate(end - DAY)
+  const sameYear = from.getUTCFullYear() === to.getUTCFullYear()
+  const head = (sameYear ? '' : from.getUTCFullYear() + '年') + (from.getUTCMonth() + 1) + '月' + from.getUTCDate() + '日'
+  const tail = (sameYear ? '' : to.getUTCFullYear() + '年') + (to.getUTCMonth() + 1) + '月' + to.getUTCDate() + '日'
   return head + ' – ' + tail
 }
 
 function periodKey(period, ms) {
   if (period === 'daily') return dayOf(ms)
   if (period === 'monthly') {
-    const at = new Date(ms)
-    return at.getFullYear() + '-' + String(at.getMonth() + 1).padStart(2, '0')
+    const at = shanghaiDate(ms)
+    return at.getUTCFullYear() + '-' + String(at.getUTCMonth() + 1).padStart(2, '0')
   }
   const { year, week } = isoWeekOf(ms)
   return year + '-W' + String(week).padStart(2, '0')
@@ -117,18 +122,20 @@ function periodRange(period, key) {
   if (period === 'daily') {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) throw new Error('bad-key')
     const start = dayStart(key)
+    if (!Number.isFinite(start) || dayOf(start) !== key) throw new Error('bad-key')
     return { start, end: start + DAY, label: key + ' ' + weekdayOf(start) }
   }
   if (period === 'weekly') {
     const match = /^(\d{4})-W(\d{2})$/.exec(key)
     if (!match) throw new Error('bad-key')
     const start = weekStart(Number(match[1]), Number(match[2]))
+    if (periodKey(period, start) !== key) throw new Error('bad-key')
     // 一周只算周一到周五，周六周日不进周报。
     const end = start + 5 * DAY
     return { start, end, label: spanLabel(start, end) }
   }
   const match = /^(\d{4})-(\d{2})$/.exec(key)
-  if (!match) throw new Error('bad-key')
+  if (!match || Number(match[2]) < 1 || Number(match[2]) > 12) throw new Error('bad-key')
   const start = monthStart(Number(match[1]), Number(match[2]))
   const end = monthStart(Number(match[1]), Number(match[2]) + 1)
   return { start, end, label: match[1] + '年' + Number(match[2]) + '月' }
@@ -136,17 +143,17 @@ function periodRange(period, key) {
 
 /** 面板上给人看的标签：都带年份，星期单独拆出来。 */
 function shortLabelOf(period, key, range) {
-  const start = new Date(range.start)
+  const start = shanghaiDate(range.start)
   if (period === 'daily') {
     return {
-      text: start.getFullYear() + '年' + (start.getMonth() + 1) + '月' + start.getDate() + '日',
+      text: start.getUTCFullYear() + '年' + (start.getUTCMonth() + 1) + '月' + start.getUTCDate() + '日',
       weekday: weekdayOf(range.start),
     }
   }
   if (period === 'weekly') {
-    const end = new Date(range.end - DAY)
-    const head = start.getFullYear() + '年' + (start.getMonth() + 1) + '月' + start.getDate() + '日'
-    const tail = (end.getFullYear() === start.getFullYear() ? '' : end.getFullYear() + '年') + (end.getMonth() + 1) + '月' + end.getDate() + '日'
+    const end = shanghaiDate(range.end - DAY)
+    const head = start.getUTCFullYear() + '年' + (start.getUTCMonth() + 1) + '月' + start.getUTCDate() + '日'
+    const tail = (end.getUTCFullYear() === start.getUTCFullYear() ? '' : end.getUTCFullYear() + '年') + (end.getUTCMonth() + 1) + '月' + end.getUTCDate() + '日'
     return { text: head + ' – ' + tail, weekday: null }
   }
   const [year, month] = key.split('-')
@@ -282,7 +289,7 @@ function defaultSources() {
 }
 
 async function detectKind(path) {
-  if (existsSync(join(path, '.session-archive.json')) || existsSync(join(path, '.git'))) return 'sync'
+  if (await archiveRootOf(path)) return 'sync'
   if (/[\\/]\.workbuddy(?:-ai)?[\\/]/i.test(path)) return 'workbuddy'
   let entries = []
   try {
@@ -290,7 +297,6 @@ async function detectKind(path) {
   } catch (_error) {
     return 'unknown'
   }
-  if (entries.some((entry) => /^session\..+\.jsonl(\.zstd)?$/.test(entry.name))) return 'dsh'
   if (entries.some((entry) => /^\d{4}$/.test(entry.name))) return 'codex'
   for (const entry of entries.filter((item) => item.isDirectory()).slice(0, 6)) {
     const inner = await readdir(join(path, entry.name)).catch(() => [])
@@ -354,34 +360,13 @@ function normalizeOutputs(list, fallback) {
   return outputs
 }
 
-/** 项目工作区：只有这些文件夹里的会话才算工作。 */
-function normalizeProjects(list) {
-  const seen = new Set()
-  const projects = []
-  for (const item of Array.isArray(list) ? list : []) {
-    const raw = typeof item === 'string' ? { path: item } : item || {}
-    const value = String(raw.path || '').trim()
-    if (!value || !isAbsolute(value)) continue
-    const path = resolve(value)
-    if (seen.has(path.toLowerCase())) continue
-    seen.add(path.toLowerCase())
-    projects.push({
-      id: 'ws-' + createHash('sha1').update(path.toLowerCase()).digest('hex').slice(0, 8),
-      name: String(raw.name || '').trim() || basename(path) || path,
-      path,
-      scope: raw.scope === 'study' ? 'study' : 'work',
-    })
-    if (projects.length >= 20) break
-  }
-  return projects
-}
-
 function defaultConfig(rt) {
   return {
-    version: 6,
+    version: 9,
     sources: defaultSources(),
     outputs: [resolve(rt.root)],
     projects: [],
+    projectRoots: {},
     schedule: { enabled: false, cron: DEFAULT_CRONS.daily },
     schedules: normalizeSchedules(),
     migrated: false,
@@ -394,16 +379,42 @@ async function loadConfig(rt) {
   const exists = existsSync(file)
   const raw = (await loadJson(file, null)) || defaultConfig(rt)
   const schedules = normalizeSchedules(raw)
+  const archiveSources = normalizeProjectRoots(raw.archiveSources)
+  const projectRoots = normalizeProjectRoots(raw.projectRoots)
+  for (const [scope, paths] of Object.entries(archiveSources)) {
+    if (paths.length) projectRoots[scope] = [...new Set([...(projectRoots[scope] || []), ...paths])]
+  }
+  const configured = normalizeSources(Array.isArray(raw.sources) ? raw.sources : defaultSources())
+  const inherited = []
+  if (!(Number(raw.version) >= 9)) {
+    for (const path of new Set(Object.values(projectRoots).flat())) {
+      if (configured.some(source => source?.kind === 'sync' && containsPath(source.path, path))) continue
+      if (Object.values(archiveSources).some(paths => paths.includes(path)) || await archiveRootOf(path).catch(() => null)) {
+        inherited.push({ path, kind: 'sync' })
+      }
+    }
+  }
+  const sources = normalizeSources([...configured, ...inherited])
   const cfg = {
-    sources: normalizeSources(Array.isArray(raw.sources) ? raw.sources : defaultSources()),
+    sources,
     outputs: normalizeOutputs(raw.outputs, rt.root),
-    projects: normalizeProjects(Array.isArray(raw.projects) ? raw.projects : []),
+    maxSessions: rt.maxSessions,
+    projects: Number(raw.version) >= 8 ? normalizeProjects(raw.projects || []) : migrateProjects(raw),
+    projectRoots,
     schedules,
     schedule: schedules.work.daily,
     migrated: Boolean(raw.migrated),
     scopesMigrated: Boolean(raw.scopesMigrated),
   }
   if (!exists) await saveJson(file, defaultConfig(rt))
+  else if (!(Number(raw.version) >= 8)) {
+    await writeFile(join(PLUGIN_ROOT, '.report', 'config-before-manual-projects.json'), JSON.stringify(raw, null, 2), { encoding: 'utf8', flag: 'wx' })
+      .catch(error => { if (error.code !== 'EEXIST') throw error })
+    const migrated = { ...raw, version: 8, projects: cfg.projects }
+    delete migrated.categories
+    delete migrated.projectAliases
+    await saveJson(file, migrated)
+  }
   return cfg
 }
 
@@ -423,6 +434,7 @@ async function writeConfig(rt, patch) {
     sources: cfg.sources,
     outputs: cfg.outputs,
     projects: cfg.projects,
+    projectRoots: cfg.projectRoots,
     schedule: cfg.schedule,
     schedules: cfg.schedules,
     migrated: cfg.migrated,
@@ -432,15 +444,57 @@ async function writeConfig(rt, patch) {
     const prepared = []
     for (const item of patch.sources) {
       const row = typeof item === 'string' ? { path: item } : { ...(item || {}) }
-      if (!row.kind && typeof row.path === 'string' && row.path && isAbsolute(row.path)) {
-        row.kind = await detectKind(row.path)
+      if (row.kind !== 'dsh') {
+        if (typeof row.path !== 'string' || !isAbsolute(row.path.trim())) throw new Error('请填写会话目录的绝对路径。')
+        row.path = resolve(row.path.trim())
+        if (!row.kind) {
+          if (prepared.some(source => source.path && containsPath(source.path, row.path) && containsPath(row.path, source.path))) {
+            throw new Error('这个会话目录已添加。')
+          }
+          if (!(await stat(row.path).catch(() => null))?.isDirectory()) throw new Error('会话目录不存在或无法访问。')
+          if (prepared.length >= MAX_SOURCES) throw new Error('最多可添加 ' + MAX_SOURCES + ' 个会话来源。')
+          row.kind = await detectKind(row.path)
+          if (row.kind === 'unknown') throw new Error('未识别到会话记录，请选择 Agent 会话目录或已下载的 Git 会话库。')
+        }
       }
       prepared.push(row)
     }
     next.sources = normalizeSources(prepared)
   }
   if (patch && Array.isArray(patch.outputs)) next.outputs = normalizeOutputs(patch.outputs, rt.root)
-  if (patch && Array.isArray(patch.projects)) next.projects = normalizeProjects(patch.projects)
+  if (patch && Object.hasOwn(patch, 'projectRoots')) {
+    const rootsByScope = normalizeProjectRoots(patch.projectRoots)
+    const paths = new Set(Object.entries(rootsByScope).flatMap(([scope, roots]) =>
+      roots.filter(path => !cfg.projectRoots[scope]?.includes(path))))
+    for (const path of paths) {
+      if (!isAbsolute(path) || !(await stat(path).catch(() => null))?.isDirectory()) throw new Error('请选择本机存在的目录：' + path)
+    }
+    next.projectRoots = { ...cfg.projectRoots, ...rootsByScope }
+  }
+  if (patch && Object.hasOwn(patch, 'projects')) {
+    const requested = patch.projects
+    const prepared = normalizeProjects(Array.isArray(requested)
+      ? requested.map(item => Object.hasOwn(item || {}, 'directories') ? { name: item.name, scope: item.scope, paths: item.directories } : item)
+      : requested)
+    for (const [index, project] of prepared.entries()) {
+      if (!Object.hasOwn(requested[index], 'directories')) continue
+      const { paths, ...item } = project
+      if (paths.length > 2) throw new Error('每个项目最多填写一个本机目录和一个同步会话目录')
+      item.localPath = ''
+      item.archivePath = ''
+      for (const path of paths) {
+        if (!isAbsolute(path)) throw new Error('请填写本机可访问的目录路径：' + path)
+        const repository = await archiveRootOf(path)
+        if (path === repository) throw new Error('请填写同步库中的项目目录，而不是整个同步库')
+        const field = repository ? 'archivePath' : 'localPath'
+        if (item[field]) throw new Error(repository ? '每个项目只能填写一个同步会话目录' : '每个项目只能填写一个本机项目目录')
+        item[field] = path
+      }
+      prepared[index] = item
+    }
+    next.projects = prepared
+  }
+  if (patch && (Object.hasOwn(patch, 'categories') || Object.hasOwn(patch, 'projectAliases'))) throw new Error('请刷新报告页面，使用项目路径设置')
   if (patch && patch.schedule && typeof patch.schedule === 'object') {
     const scope = patch.schedule.scope === undefined ? 'work' : patch.schedule.scope
     const period = patch.schedule.period === undefined ? 'daily' : patch.schedule.period
@@ -453,7 +507,10 @@ async function writeConfig(rt, patch) {
       [scope]: { ...cfg.schedules[scope], [period]: { enabled: patch.schedule.enabled === undefined ? current.enabled : Boolean(patch.schedule.enabled), cron: cron.text } },
     }
   }
-  next.version = 6
+  next.version = 9
+  delete next.archiveSources
+  delete next.categories
+  delete next.projectAliases
   next.schedule = next.schedules.work.daily
   await saveJson(configFile(), next)
   return loadConfig(rt)
@@ -501,8 +558,8 @@ async function migrateScopes(root) {
 
 /* ------------------------------ 会话扫描 ------------------------------ */
 
-function newTurn(at, index) {
-  return { index, startedAt: at, endedAt: null, endKind: null, requests: [], actions: [], results: [], errors: [] }
+function newTurn(at) {
+  return { startedAt: at, endedAt: null, endKind: null, requests: [], actions: [], results: [], errors: [] }
 }
 
 /**
@@ -516,7 +573,7 @@ function buildDshTurns(events, window) {
 
   const ensure = (time) => {
     if (!current) {
-      current = newTurn(time, turns.length + 1)
+      current = newTurn(time)
       turns.push(current)
     }
     return current
@@ -526,7 +583,7 @@ function buildDshTurns(events, window) {
     if (!event || typeof event.time !== 'number') continue
     if (event.type === 'turn/start') {
       if (event.data?.synthetic && current?.internal) continue
-      current = newTurn(event.time, turns.length + 1)
+      current = newTurn(event.time)
       current.internal = Boolean(event.data?.internal)
       turns.push(current)
       continue
@@ -592,7 +649,6 @@ function mergeContinuations(turns) {
       host.results.push(...turn.results)
       host.errors.push(...turn.errors)
       if (turn.endedAt) host.endedAt = Math.max(host.endedAt || 0, turn.endedAt)
-      host.continued = (host.continued || 0) + 1
       if (turn.endKind === 'completed') host.endKind = 'completed'
       continue
     }
@@ -641,11 +697,15 @@ function sessionEntry(input, turns) {
     source: input.source || 'dsh',
     title: input.title || '',
     cwd: input.cwd || '',
+    archived: Boolean(input.archived),
+    archivePaths: input.archivePaths || [],
+    project: input.project,
+    projectPath: input.projectPath,
+    projectName: input.projectName,
+    projectKey: input.projectKey,
     turns,
     stats: statsOf(turns),
     products: productsOf(turns),
-    firstAt: turns.length > 0 ? turns[0].startedAt : null,
-    lastAt: turns.length > 0 ? Math.max(...turns.map((turn) => turn.endedAt || turn.startedAt)) : null,
   }
 }
 
@@ -662,50 +722,143 @@ function titleOf(events) {
 /** 扫描所有启用的来源，仅保留当前类型项目目录内的会话。 */
 async function collectSessions(ctx, cfg, range, scope) {
   const sessions = []
-  const report = { counts: { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }, files: {}, unreadable: [], errors: [], excluded: 0, projects: {}, devices: [] }
-  const keep = (entry) => {
-    const match = matchProject(entry.cwd, cfg.projects, scope)
+  const report = { files: {}, unreadable: [], errors: [], excluded: 0, devices: [] }
+  const roots = cfg.projectRoots[scope]
+  const recordedDevices = new Set()
+  const syncSources = cfg.sources.filter(source => source.kind === 'sync')
+  const readArchive = async (path, options) => {
+    const out = await collectArchiveRange(path, range.start, range.end, options)
+    report.files.sync = (report.files.sync || 0) + out.sessions.length
+    report.unreadable.push(...out.errors.map(item => ({ source: 'sync', ...item })))
+    for (const device of out.devices) {
+      if (recordedDevices.has(device.deviceId)) continue
+      recordedDevices.add(device.deviceId)
+      report.devices.push(device)
+      if (device.errors?.length) report.errors.push({ source: 'sync', message: device.deviceId + ' 采集记录存在失败，可能有未上传消息' })
+    }
+    return out
+  }
+  const assign = (entry, name, id) => {
+    Object.assign(entry, { project: name, projectName: name, projectKey: id })
+    return true
+  }
+  const localResolvers = []
+  const resolveLocal = cwd => {
+    for (const resolveProject of localResolvers) {
+      const name = resolveProject(cwd)
+      if (name) return name
+    }
+    return null
+  }
+  const names = new Map()
+  const assignDetected = (entry, name) => {
+    const key = projectNameKey(name)
+    if (!names.has(key)) names.set(key, name)
+    return assign(entry, names.get(key), 'folder:' + key)
+  }
+  if (roots) {
+    const archiveSessions = [], archiveNames = [], scannedPaths = [], localPaths = [], archivePaths = []
+    const enabledSyncSources = syncSources.filter(source => source.enabled)
+    for (const path of roots) {
+      try {
+        if (!await archiveRootOf(path) && !syncSources.some(source => containsPath(source.path, path))) {
+          localPaths.push(path)
+          continue
+        }
+        const matches = enabledSyncSources.flatMap(source => containsPath(source.path, path) ? [path]
+          : containsPath(path, source.path) ? [source.path] : [])
+        if (!matches.length) report.errors.push({ source: 'sync', message: '请在「会话来源」添加对应的同步库：' + path })
+        archivePaths.push(...matches)
+      } catch (error) { report.errors.push({ source: 'sync', message: path + '：' + error.message }) }
+    }
+    for (const path of archivePaths.sort((a, b) => a.length - b.length)) {
+      if (scannedPaths.some(parent => containsPath(parent, path))) continue
+      try {
+        const out = await readArchive(path)
+        scannedPaths.push(path)
+        archiveSessions.push(...out.sessions)
+        archiveNames.push(...out.projects)
+      } catch (error) { report.errors.push({ source: 'sync', message: path + '：' + error.message }) }
+    }
+    for (const path of localPaths.sort((a, b) => b.length - a.length)) {
+      try { localResolvers.push(await localProjectResolver(path, archiveNames)) }
+      catch (error) { report.errors.push({ source: 'local', message: path + '：' + error.message }) }
+    }
+    for (const session of archiveSessions) {
+      const entry = sessionEntry(session, buildDshTurns(session.events, range))
+      if (!entry.turns.length) continue
+      const localName = resolveLocal(session.cwd)
+      const name = localName && projectNameKey(localName) === projectNameKey(session.archiveProject) ? localName : session.archiveProject
+      assignDetected(entry, name)
+      sessions.push(entry)
+    }
+  }
+  const keep = (entry, projects = cfg.projects) => {
+    if (roots) {
+      const name = resolveLocal(entry.cwd)
+      if (name) return assignDetected(entry, name)
+      report.excluded += 1
+      return false
+    }
+    const match = matchProject(entry, projects, scope)
     if (!match.matched) {
       report.excluded += 1
       return false
     }
-    if (match.project) {
-      entry.project = match.project.name
-      report.projects[match.project.name] = (report.projects[match.project.name] || 0) + 1
+    return assign(entry, match.project.name, match.project.id)
+  }
+  const keepEventSessions = (records, projects) => {
+    for (const session of records) {
+      const entry = sessionEntry(session, buildDshTurns(session.events, range))
+      if (entry.turns.length && keep(entry, projects)) sessions.push(entry)
     }
-    return true
   }
 
-  for (const source of cfg.sources) {
-    if (!source.enabled) continue
+  const legacyProjects = roots ? [] : cfg.projects.filter(project => project.paths)
+  const hasLegacyScope = legacyProjects.some(project => project.scope === scope)
+  const sources = cfg.sources.filter(source => source.enabled && (roots
+    ? localResolvers.length && source.kind !== 'sync'
+    : source.kind !== 'sync' || hasLegacyScope))
+  const archives = sources.filter(source => source.kind === 'sync').map(source => source.path)
+  for (const project of legacyProjects.filter(project => project.scope === scope)) for (const path of project.paths) {
+    if (!isAbsolute(path) || archives.some(root => containsPath(root, path))) continue
+    try {
+      const root = await archiveRootOf(path)
+      if (!root) continue
+      sources.push({ kind: 'sync', path, repository: root, enabled: true })
+      archives.push(path)
+    } catch (error) { report.errors.push({ source: 'sync', message: path + '：' + error.message }) }
+  }
+  const archiveProjects = roots ? [] : cfg.projects.filter(project => project.archivePath)
+  for (const project of archiveProjects.filter(project => project.scope === scope)) {
+    try {
+      const out = await readArchive(project.archivePath, { projectOnly: true })
+      keepEventSessions(out.sessions, archiveProjects)
+    } catch (error) { report.errors.push({ source: 'sync', message: project.name + '：' + error.message }) }
+  }
+  const refreshedArchives = new Set()
+  const scannedArchives = new Set()
+  for (const source of sources) {
     if (source.kind === 'workbuddy') {
       const out = await collectWorkBuddyRange(source.path, range.start, range.end)
-      for (const session of out.sessions) {
-        const entry = sessionEntry(session, buildDshTurns(session.events, range))
-        if (entry.turns.length && keep(entry)) sessions.push(entry)
-      }
+      keepEventSessions(out.sessions)
       report.unreadable.push(...out.errors.map(item => ({ source: 'workbuddy', ...item })))
       report.files.workbuddy = out.sessions.length
       continue
     }
     if (source.kind === 'sync') {
-      // Versioned on-disk export. Collector refresh uses the same repository lock as the sync panel.
-      try { await refreshArchive(source.path) } catch (error) {
-        report.errors.push({ source: 'sync', message: '拉取失败，读取已有档案：' + error.message })
-      }
       try {
-        const out = await collectArchiveRange(source.path, range.start, range.end)
-        report.devices.push(...out.devices)
-        for (const device of out.devices) {
-          // 空闲设备长时间没有新会话是正常的，不当作缺数据；只有采集记录明确报错才提示。
-          if (device.errors?.length) report.errors.push({ source: 'sync', message: device.deviceId + ' 采集记录存在失败，可能有未上传消息' })
+        const repository = source.repository || await archiveRootOf(source.path) || source.path
+        if (scannedArchives.has(source.path)) continue
+        scannedArchives.add(source.path)
+        if (!refreshedArchives.has(repository) && existsSync(join(repository, '.git'))) {
+          refreshedArchives.add(repository)
+          try { await refreshArchive(repository) } catch (error) {
+            report.errors.push({ source: 'sync', message: '拉取失败，读取已有档案：' + error.message })
+          }
         }
-        report.unreadable.push(...out.errors.map(item => ({ source: 'sync', ...item })))
-        report.files.sync = (report.files.sync || 0) + out.sessions.length
-        for (const session of out.sessions) {
-          const entry = sessionEntry(session, buildDshTurns(session.events, range))
-          if (entry.turns.length && keep(entry)) sessions.push(entry)
-        }
+        const out = await readArchive(source.path)
+        keepEventSessions(out.sessions, legacyProjects)
       } catch (error) { report.errors.push({ source: 'sync', message: error.message }) }
       continue
     }
@@ -718,13 +871,28 @@ async function collectSessions(ctx, cfg, range, scope) {
         continue
       }
       report.files.dsh = records.length
-      for (const record of records.slice(0, cfg.maxSessions)) {
-        const id = record.header && record.header.id
+      let scanned = 0
+      for (const { header } of records) {
+        const id = header?.id
         if (!id) continue
+        const cwd = header.cwd || ''
+        const name = roots && cwd ? resolveLocal(cwd) : null
+        const matches = !cwd || (roots ? name : matchProject(cwd, cfg.projects, scope).matched)
+        if (!matches) {
+          report.excluded += 1
+          continue
+        }
+        if (scanned >= cfg.maxSessions) {
+          report.errors.push({ source: 'dsh', message: 'dsh 会话已达到读取上限（' + cfg.maxSessions + ' 条）' })
+          break
+        }
+        scanned += 1
         let events = []
+        let sessionCwd = cwd
         try {
           const snapshot = await ctx.sessionQuery.readSession(id)
-          events = (snapshot && snapshot.events) || []
+          events = snapshot?.events || []
+          sessionCwd ||= snapshot?.header?.cwd || ''
         } catch (error) {
           report.unreadable.push({ source: 'dsh', id, message: String((error && error.message) || error).slice(0, 160) })
           continue
@@ -734,46 +902,30 @@ async function collectSessions(ctx, cfg, range, scope) {
         const turns = buildDshTurns(events, range)
         if (turns.length === 0) continue
         const title = titleOf(events) || (turns[0].requests[0] ? clip(turns[0].requests[0].text, 40) : '会话 ' + String(id).slice(-6))
-        const entry = sessionEntry({ id, title, cwd: (record.header && record.header.cwd) || '' }, turns)
-        if (!keep(entry)) continue
-        sessions.push(entry)
-        report.counts.dsh += 1
+        const entry = sessionEntry({ id, title, cwd: sessionCwd }, turns)
+        if (name ? assignDetected(entry, name) : keep(entry)) sessions.push(entry)
       }
       continue
     }
 
-    if (source.kind === 'codex') {
-      const out = await collectCodexRange({ root: source.path, start: range.start, end: range.end })
-      report.files.codex = (report.files.codex || 0) + (out.files || 0)
+    if (source.kind === 'codex' || source.kind === 'claude') {
+      const collect = source.kind === 'codex' ? collectCodexRange : collectClaudeRange
+      const out = await collect({ root: source.path, start: range.start, end: range.end })
+      report.files[source.kind] = (report.files[source.kind] || 0) + (out.files || 0)
       for (const session of out.sessions) {
         const entry = sessionEntry(session, mergeContinuations(session.turns))
-        if (!keep(entry)) continue
-        sessions.push(entry)
-        report.counts.codex += 1
+        if (keep(entry)) sessions.push(entry)
       }
-      for (const item of out.unreadable || []) report.unreadable.push({ source: 'codex', ...item })
-      continue
-    }
-
-    if (source.kind === 'claude') {
-      const out = await collectClaudeRange({ root: source.path, start: range.start, end: range.end })
-      report.files.claude = (report.files.claude || 0) + (out.files || 0)
-      for (const session of out.sessions) {
-        const entry = sessionEntry(session, mergeContinuations(session.turns))
-        if (!keep(entry)) continue
-        sessions.push(entry)
-        report.counts.claude += 1
-      }
-      for (const item of out.unreadable || []) report.unreadable.push({ source: 'claude', ...item })
+      for (const item of out.unreadable || []) report.unreadable.push({ source: source.kind, ...item })
     }
   }
 
   const merged = mergeSessionEntries(sessions, sessionEntry)
   report.counts = { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }
-  report.projects = {}
+  report.projects = Object.create(null)
   for (const entry of merged) {
     report.counts[entry.source] = (report.counts[entry.source] || 0) + 1
-    if (entry.project) report.projects[entry.project] = (report.projects[entry.project] || 0) + 1
+    report.projects[entry.project] = (report.projects[entry.project] || 0) + 1
   }
   return { sessions: merged, report }
 }
@@ -785,11 +937,12 @@ function renderDaily(period, key, sessions, meta, scope = 'work') {
   const lines = [headerOf(scope, period, key, range, meta, '模型不可用，按会话记录整理；以下结论保留原记录表述。')]
   const groups = new Map()
   for (const session of sessions) {
-    const name = String(session.project || session.title || session.id).replace(/\s+/g, ' ').trim()
-    if (!groups.has(name)) groups.set(name, [])
-    groups.get(name).push(session)
+    const key = session.projectKey || session.project || session.title || session.id
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(session)
   }
-  for (const [name, group] of groups) {
+  for (const group of groups.values()) {
+    const name = String(group[0].projectName || group[0].project || group[0].title || group[0].id).replace(/\s+/g, ' ').trim()
     lines.push('### ' + name + '：事项记录', '')
     let order = 0
     for (const session of group) for (const turn of session.turns) {
@@ -835,13 +988,24 @@ async function listDrafts(dir) {
 async function pickDraftName(dir) {
   const existing = (await readdir(dir).catch(() => []))
   if (!existing.includes('draft.md')) return 'draft.md'
-  const previous = await loadJson(join(dir, 'meta.json'), {})
+  const previous = await readDraftMeta(dir, 'draft.md')
   const current = await readFile(join(dir, 'draft.md'), 'utf8').catch(() => null)
-  const untouched = previous.draftSha256 && current !== null && sha256(current) === previous.draftSha256
+  const untouched = previous?.draftSha256 && current !== null && sha256(current) === previous.draftSha256
   if (untouched) return 'draft.md'
   let index = 1
   while (existing.includes(`draft-${index}.md`)) index += 1
   return `draft-${index}.md`
+}
+
+async function readDraftMeta(dir, name, pointer) {
+  const meta = await loadJson(join(dir, 'meta.json'), null)
+  if (meta?.reportFile) return meta.reportFile === name ? meta : null
+  const own = await loadJson(join(dir, '.meta', name + '.json'), null)
+  if (own) return own
+  if (!meta) return null
+  if (pointer === undefined) pointer = await loadJson(join(dir, 'current.json'), null)
+  if (pointer?.current && pointer.current !== name) return null
+  return meta
 }
 
 let reportWriteQueue = Promise.resolve()
@@ -855,19 +1019,27 @@ function writeReport(cfg, scope, period, key, text, meta) {
   return withReportWrite(() => writeReportUnlocked(cfg, scope, period, key, text, meta))
 }
 
+async function writeCurrentReport(dir, text, meta, pointer) {
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, pointer.current), text, 'utf8')
+  await saveJson(join(dir, 'meta.json'), { ...meta, reportFile: pointer.current })
+  await saveJson(join(dir, 'current.json'), pointer)
+}
+
+function inheritedReportMeta(meta) {
+  const payload = { ...meta }
+  for (const key of ['draftSha256', 'output', 'final', 'reportId']) delete payload[key]
+  return payload
+}
+
 async function writeReportUnlocked(cfg, scope, period, key, text, meta) {
   let primaryName = null
   const reportId = randomBytes(12).toString('hex')
+  const metadata = { ...meta, draftSha256: sha256(text) }
   for (const root of cfg.outputs) {
     const dir = reportDir(root, scope, period, key)
-    await mkdir(dir, { recursive: true })
     const name = await pickDraftName(dir)
-    await writeFile(join(dir, name), text, 'utf8')
-    // 定稿标记要留着：重新生成只动草稿，不动 final.md。
-    const previous = await loadJson(join(dir, 'meta.json'), {})
-    const payload = { ...meta, ...(previous && previous.final ? { final: previous.final } : {}), draftSha256: sha256(text), output: root }
-    await saveJson(join(dir, 'meta.json'), payload)
-    await saveJson(join(dir, 'current.json'), { current: name, reportId, kind: 'draft', updatedAt: meta.generatedAt })
+    await writeCurrentReport(dir, text, metadata, { current: name, reportId, kind: 'draft' })
     if (!primaryName) primaryName = name
   }
   return primaryName
@@ -886,7 +1058,8 @@ async function currentDraft(cfg, scope, period, key, file) {
   if (!name) name = drafts[0].name
   const text = await readFile(join(dir, name), 'utf8').catch(() => null)
   if (text === null) return { dir, drafts, name: null, text: null, sha: null }
-  return { dir, drafts, name, text, sha: sha256(text), reportId: saved?.current === name && saved.reportId ? saved.reportId : name }
+  const meta = await readDraftMeta(dir, name, saved)
+  return { dir, drafts, name, text, sha: sha256(text), meta, reportId: meta?.reportId || (saved?.current === name && saved.reportId) || name }
 }
 
 /* ------------------------------- 批注 ------------------------------- */
@@ -966,9 +1139,9 @@ async function writeModificationNotes(file, doc) {
   await rename(target + '.tmp', target)
 }
 
-async function readAnnotations(cfg, scope, period, key) {
+async function readAnnotations(cfg, scope, period, key, draft = null) {
   const file = annotationFile(cfg, scope, period, key)
-  const draft = await currentDraft(cfg, scope, period, key)
+  draft ||= await currentDraft(cfg, scope, period, key)
   const doc = file ? await loadAnnotationFile(file) : null
   // 同一报告手改或批注修订后仍保留批注；独立生成用新的标识隔离。
   const items = (doc ? doc.items : []).filter((item) => annotationBelongsTo(item, draft))
@@ -1016,8 +1189,7 @@ async function createAnnotationUnlocked(cfg, body) {
   const draft = await currentDraft(cfg, target.scope, target.period, target.key)
   if (!draft.name) return { ok: false, error: 'no-report', message: '这一期还没有报告，先生成再批注。' }
   if ((body.sha && body.sha !== draft.sha) || (body.reportId && body.reportId !== draft.reportId)) return { ok: false, error: 'report-changed', message: '报告已变化，请刷新后重新选择批注内容。' }
-  if (!target.file) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
-  const meta = await loadJson(join(draft.dir, 'meta.json'), null)
+  const meta = draft.meta
   const now = new Date().toISOString()
   const item = {
     id: 'an-' + randomBytes(4).toString('hex'),
@@ -1090,7 +1262,7 @@ async function removeAnnotation(cfg, body) {
 async function reviseReport(rt, cfg, body) {
   const { scope, period, key, file } = annotationTarget(cfg, body)
   const draft = await currentDraft(cfg, scope, period, key)
-  if (!file || !draft.name) return { ok: false, error: 'no-report', message: '请先生成报告。' }
+  if (!draft.name) return { ok: false, error: 'no-report', message: '请先生成报告。' }
   if (body.sha !== draft.sha || (body.reportId && body.reportId !== draft.reportId)) return { ok: false, error: 'report-changed', message: '报告已变化，请刷新后重试。' }
   const doc = await loadAnnotationFile(file)
   const items = (doc?.items || []).filter(item => annotationBelongsTo(item, draft) && item.status !== 'resolved')
@@ -1099,7 +1271,7 @@ async function reviseReport(rt, cfg, body) {
   let text
   try {
     const out = await callModelWithRetry(rt, system, JSON.stringify({ report: draft.text, comments: annotationInput(items) }), 8000)
-    text = cleanModelText(out.text).trim().replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i, '$1').trim()
+    text = cleanModelText(out.text).replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i, '$1').trim()
     if (!text || !/^#{1,3}\s/m.test(text)) throw new Error('模型未返回完整报告')
     text += '\n'
   } catch (_error) {
@@ -1155,46 +1327,34 @@ async function readStatus(rt, cfg, scope, period, key, file) {
   const range = periodRange(period, key)
   const primary = cfg.outputs[0] || null
   const draft = await currentDraft(cfg, scope, period, key, file)
+  const annotations = draft.name ? (await readAnnotations(cfg, scope, period, key, draft).catch(() => null))?.items : []
   const dir = draft.dir
   const drafts = draft.drafts
   const current = draft.name
   const text = draft.text
-  const meta = dir ? await loadJson(join(dir, 'meta.json'), null) : null
+  const meta = draft.meta || null
   const nowKey = currentKey(period)
   const state = await loadJson(stateFile(), {})
 
-  const sources = []
-  let dshSessions = null
-  for (const source of cfg.sources) {
-    const row = { id: source.id, kind: source.kind, label: source.label || SOURCE_LABEL[source.kind] || '其它', path: source.path, enabled: source.enabled, builtin: Boolean(source.builtin), readable: false, files: 0, note: '' }
-    if (source.kind === 'dsh') {
-      if (dshSessions === null) {
-        try {
-          dshSessions = (await rt.ctx.sessionQuery.listSessions()).length
-        } catch (_error) {
-          dshSessions = -1
-        }
-      }
-      row.readable = dshSessions >= 0
-      row.files = dshSessions >= 0 ? dshSessions : 0
-      row.note = '宿主日志，不用填路径'
-    } else if (source.kind === 'unknown') {
-      row.readable = false
-      row.note = '不是 Codex / Claude Code 会话目录或同步仓库'
-    } else {
-      const info = await countFiles(source.path)
-      row.readable = info.readable
-      row.files = info.files
-      if (!info.readable) row.note = '目录不可读'
-    }
-    sources.push(row)
+  const checks = new Map()
+  const isReadable = path => {
+    if (!checks.has(path)) checks.set(path, isReadableDirectory(path))
+    return checks.get(path)
   }
-
-  const outputs = []
-  for (const path of cfg.outputs) {
-    const info = await countReports(path)
-    outputs.push({ path, scopePath: join(path, scope), primary: path === primary, readable: info.readable, files: info.files })
-  }
+  const [sources, outputs, unreadableProjectPaths] = await Promise.all([
+    Promise.all(cfg.sources.map(async source => ({
+      ...source,
+      label: source.label || SOURCE_LABEL[source.kind] || '其它',
+      readable: source.kind === 'dsh'
+        ? typeof rt.ctx.sessionQuery?.listSessions === 'function'
+        : source.kind !== 'unknown' && await isReadable(source.path),
+    }))),
+    Promise.all(cfg.outputs.map(async path => ({
+      path, scopePath: join(path, scope), primary: path === primary, readable: await isReadable(path),
+    }))),
+    Promise.all((cfg.projectRoots[scope] || []).map(async path => await isReadable(path) ? null : path))
+      .then(paths => paths.filter(Boolean)),
+  ])
 
   return {
     ok: true,
@@ -1215,12 +1375,15 @@ async function readStatus(rt, cfg, scope, period, key, file) {
     text,
     sha: draft.sha,
     reportId: draft.reportId,
+    annotations,
     meta,
     drafts,
     config: {
       sources,
       outputs,
-      projects: cfg.projects.map((item) => ({ id: item.id, name: item.name, path: item.path, scope: item.scope, readable: existsSync(item.path) })),
+      projects: cfg.projects,
+      projectRoots: cfg.projectRoots,
+      unreadableProjectPaths,
       schedules: cfg.schedules,
       schedule: {
         ...cfg.schedules[scope][period],
@@ -1233,54 +1396,20 @@ async function readStatus(rt, cfg, scope, period, key, file) {
   }
 }
 
-async function countFiles(root) {
-  let files = 0
-  const walk = async (dir, depth) => {
-    if (depth < 0 || files > 5000) return
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => null)
-    if (!entries) return
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        await walk(join(dir, entry.name), depth - 1)
-      } else if (entry.name.endsWith('.jsonl') || entry.name.endsWith('.zstd')) {
-        files += 1
-      }
-    }
-  }
+async function isReadableDirectory(path) {
   try {
-    await stat(root)
-  } catch (_error) {
-    return { readable: false, files: 0 }
+    if (!(await stat(path)).isDirectory()) return false
+    await access(path, constants.R_OK | constants.X_OK)
+    return true
+  } catch {
+    return false
   }
-  await walk(root, 5)
-  return { readable: true, files }
-}
-
-async function countReports(root) {
-  let files = 0
-  const walk = async (dir, depth) => {
-    if (depth < 0) return
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => null)
-    if (!entries) return
-    for (const entry of entries) {
-      if (entry.isDirectory() && entry.name !== '.review') await walk(join(dir, entry.name), depth - 1)
-      else if (entry.name.endsWith('.md')) files += 1
-    }
-  }
-  try {
-    await stat(root)
-  } catch (_error) {
-    return { readable: false, files: 0 }
-  }
-  await walk(root, 3)
-  return { readable: true, files }
 }
 
 /* -------------------------------- 生成 -------------------------------- */
 
 /** 日报直接按项目排列，周月报保留本期内容与下期计划。 */
-function reportHeadings(scope, period) {
-  if (period === 'daily') return []
+function reportHeadings(period) {
   const span = period === 'weekly' ? '周' : '月'
   return ['本' + span + '工作', '下' + span + '计划']
 }
@@ -1308,6 +1437,7 @@ const REPORT_WRITING_RULES = [
 function makeReportSystem(scope, period) {
   if (period === 'daily') return [
     '依据当天的' + (scope === 'study' ? '学习' : '工作') + '会话，按实际项目或主题整理日报。',
+    '输入中的“[项目]”由用户手动配置，按给定项目名组织标题和内容，同一项目的多个路径合并整理，不从目录名或会话标题拆出新项目。',
     '有几个项目就写几个项目，不再设置“今天做了什么”“今天学了什么”“理解与产出”“产出与收获”等全篇板块。',
     '每个项目依次写：### 项目名：今天工作的简要总结；用必要的一两句话交代项目用途或任务背景，不复述标题中的成果；1. 2. 编号列出当天的具体事情与必要详情；最后一段写“产出：……”并说明实际结果、交付物或收获。',
     '同一项目只出现一次，相关介绍、行动、详情和产出都放在该项目内；不把一件事的子步骤拆成新项目。',
@@ -1428,6 +1558,7 @@ function buildDailyDigest(sessions, range, meta) {
   lines.push(`会话 ${totals.sessions || 0} 个，轮次 ${totals.turns || 0}，工具调用 ${totals.toolCalls || 0}，报错 ${totals.errors || 0}`)
   for (const session of sessions) {
     lines.push('')
+    if (session.project) lines.push(`[项目] ${session.projectName || session.project}`)
     lines.push(`[任务] ${clip(session.title || session.id, 40)}（${SOURCE_LABEL[session.source] || session.source}，${session.stats.turns} 轮）`)
     let shown = 0
     for (const turn of session.turns) {
@@ -1458,22 +1589,14 @@ function buildDailyDigest(sessions, range, meta) {
 async function readDailyReports(cfg, scope, range) {
   const items = []
   const missing = []
-  for (let at = range.start; at < range.end; at += DAY) {
+  const availableEnd = Math.min(range.end, dayStart(dayOf(Date.now())) + DAY)
+  for (let at = range.start; at < availableEnd; at += DAY) {
     const day = dayOf(at)
-    const dir = reportDir(cfg.outputs[0], scope, 'daily', day)
-    const drafts = await listDrafts(dir)
-    if (drafts.length === 0) {
-      missing.push(day)
-      continue
-    }
-    const saved = await loadJson(join(dir, 'current.json'), null)
-    const name = saved && drafts.some((item) => item.name === saved.current) ? saved.current : drafts[0].name
-    const text = await readFile(join(dir, name), 'utf8').catch(() => null)
+    const { text, meta } = await currentDraft(cfg, scope, 'daily', day)
     if (!text) {
       missing.push(day)
       continue
     }
-    const meta = await loadJson(join(dir, 'meta.json'), null)
     items.push({ day, text, meta })
   }
   return { items, missing }
@@ -1609,7 +1732,7 @@ function formatDailyProjects(text) {
 /** 生成出口按日报项目结构或周月报两章结构整理；缺少主内容时使用兜底。 */
 function formatReportBody(text, scope, period) {
   if (period === 'daily') return formatDailyProjects(text)
-  const headings = reportHeadings(scope, period)
+  const headings = reportHeadings(period)
   const sections = splitReportSections(normalizeMarkdown(text))
   const bodies = headings.map(title => sections.filter(section => section.title === title)
     .map(section => section.lines.join('\n').trim()).filter(Boolean).join('\n\n'))
@@ -1725,27 +1848,28 @@ function headerOf(scope, period, key, range, meta, detail) {
     ? shortLabelOf('daily', key, range).text + ' ' + weekdayOf(range.start) + ' ' + kind + '日报'
     : shortLabelOf(period, key, range).text + ' ' + kind + (period === 'weekly' ? '周报' : '月报')
   const issues = meta.sourceErrors || []
-  const warning = issues.length ? '> 数据可能不完整：' + issues.map(item => clip(item.message, 180)).join('；') : ''
+  const warnings = issues.map(item => clip(item.message, 180))
+  if (meta.unreadable?.length) warnings.push('有 ' + meta.unreadable.length + ' 条会话或档案读取失败')
+  const warning = warnings.length ? '> 数据可能不完整：' + warnings.join('；') : ''
   return [`# ${title}`, '', `> ${detail}`, ...(warning ? [warning] : []), '', ''].join('\n')
 }
 
-function emptyDailySections(scope) {
+function emptyDailySections() {
   return '本期没有可整理的项目记录。\n'
 }
 
-async function composeDaily(rt, scope, key, range, sessions, meta) {
+async function composeDaily(rt, scope, key, range, sessions, meta, projectNames = Object.keys(meta.projects || {})) {
   const counts = meta.counts || {}
   const parts = ['dsh', 'codex', 'claude', 'workbuddy'].filter((name) => counts[name]).map((name) => SOURCE_LABEL[name] + ' ' + counts[name] + ' 个会话')
   const stats = meta.stats || {}
-  const projectText = Array.isArray(meta.projectScope) && meta.projectScope.length > 0
-    ? '（工作目录：' + [...new Set(meta.projectScope)].join('、') + '）'
-    : '（未限定目录，全部会话）'
-  const excluded = meta.excludedSessions > 0 ? '；另有 ' + meta.excludedSessions + ' 个会话不在项目内，已排除' : ''
-  const coverage = '依据 ' + (parts.join('、') || '无来源') + projectText + '，' + (stats.turns || 0) + ' 轮 / ' + (stats.toolCalls || 0) + ' 次工具调用' + excluded
+  const projectText = projectNames.length > 0
+    ? '（项目：' + [...new Set(projectNames)].join('、') + '）'
+    : ''
+  const coverage = '依据 ' + (parts.join('、') || '无来源') + projectText + '，' + (stats.turns || 0) + ' 轮 / ' + (stats.toolCalls || 0) + ' 次工具调用'
   if (sessions.length === 0) {
     // 项目内没会话就不必花一次模型调用，直接写一份"今天没有"的稿子。
     meta.model = { skipped: true, reason: 'no-session' }
-    return headerOf(scope, 'daily', key, range, meta, coverage) + emptyDailySections(scope) + '\n'
+    return headerOf(scope, 'daily', key, range, meta, coverage) + emptyDailySections() + '\n'
   }
   const digest = buildDailyDigest(sessions, range, meta)
   const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + REPORT_WRITING_RULES + REPORT_OUTLINE_RULES
@@ -1768,6 +1892,10 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
   const totals = aggregateDailies(items)
   meta.stats = totals.stats
   meta.counts = totals.counts
+  const incompleteDays = items.filter(item => item.meta?.sourceErrors?.length || item.meta?.unreadable?.length).map(item => item.day)
+  if (incompleteDays.length) {
+    meta.sourceErrors = [{ source: 'daily', message: '以下日报有会话读取错误：' + incompleteDays.map(day => day.slice(5)).join('、') }]
+  }
   const missingText = missing.length === 0
     ? ''
     : missing.length <= 6
@@ -1789,7 +1917,7 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
     const message = String((error && error.message) || error)
     const finish = error && error.finish ? ' finish=' + JSON.stringify(error.finish).slice(0, 160) : ''
     meta.model = { fallback: true, error: (message + finish).slice(0, 240) }
-    const [first, second] = reportHeadings(scope, period)
+    const [first, second] = reportHeadings(period)
     const groups = new Map()
     for (const item of items) {
       const body = dailyContent(item.text)
@@ -1816,11 +1944,12 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
 }
 
 async function generate(rt, cfg, scope, period, key, trigger) {
-  if (period === 'daily' && !cfg.projects.some((item) => item.scope === scope)) {
-    return { ok: false, error: 'no-project', message: '请先添加' + (scope === 'study' ? '学习' : '工作') + '项目文件夹，再生成日报。' }
+  const roots = cfg.projectRoots[scope]
+  const hasProjects = roots ? roots.length : cfg.projects.some(item => item.scope === scope)
+  if (period === 'daily' && !hasProjects) {
+    return { ok: false, error: 'no-project', message: '请先添加项目路径，再生成日报。' }
   }
   if (cfg.outputs.length === 0) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
-  if (period === 'daily' && cfg.sources.filter((source) => source.enabled).length === 0) return { ok: false, error: 'no-source', message: '请先添加会话来源。' }
   const startedAt = Date.now()
   const range = periodRange(period, key)
   let sessions = []
@@ -1843,30 +1972,25 @@ async function generate(rt, cfg, scope, period, key, trigger) {
   }
 
   const meta = {
-    runId: `report-${scope}-${period}-${key}-${Math.random().toString(16).slice(2, 6)}`,
     scope,
     period,
     key,
-    plugin: 'daily-report',
     version: VERSION,
     trigger: trigger || 'manual',
     generatedAt: new Date().toISOString(),
     timeZone: TZ,
     range: { start: new Date(range.start).toISOString(), end: new Date(range.end).toISOString() },
     counts: collected.report.counts,
-    files: collected.report.files,
     unreadable: collected.report.unreadable,
     sourceErrors: collected.report.errors,
-    syncDevices: collected.report.devices || [],
-    projectScope: [...new Set((cfg.projects || []).filter((item) => item.scope === scope).map((item) => item.name))],
     projects: collected.report.projects,
-    excludedSessions: collected.report.excluded,
     stats,
   }
 
   let text
   if (period === 'daily') {
-    text = await composeDaily(rt, scope, key, range, sessions, meta)
+    const projectNames = roots ? Object.keys(meta.projects || {}) : cfg.projects.filter(item => item.scope === scope).map(item => item.name)
+    text = await composeDaily(rt, scope, key, range, sessions, meta, projectNames)
   } else {
     const composed = await composeSpan(rt, cfg, scope, period, key, range, meta)
     if (composed.error) {
@@ -1878,10 +2002,15 @@ async function generate(rt, cfg, scope, period, key, trigger) {
 
   const name = await writeReport(cfg, scope, period, key, text, meta)
 
+  const diagnostics = period === 'daily' ? {
+    files: collected.report.files,
+    syncDevices: collected.report.devices,
+    excludedSessions: collected.report.excluded,
+  } : undefined
   await mkdir(join(rt.dataRoot, 'logs', 'report'), { recursive: true })
   await writeFile(
     join(rt.dataRoot, 'logs', 'report', `${scope}-${period}-${key}.jsonl`),
-    JSON.stringify({ at: new Date().toISOString(), trigger: meta.trigger, name, stats: meta.stats, durationMs: meta.durationMs, model: meta.model }) + '\n',
+    JSON.stringify({ at: new Date().toISOString(), trigger: meta.trigger, name, stats: meta.stats, durationMs: meta.durationMs, model: meta.model, diagnostics }) + '\n',
     { encoding: 'utf8', flag: 'a' },
   )
 
@@ -1901,11 +2030,11 @@ async function saveDraftUnlocked(cfg, scope, period, key, text) {
   let index = 1
   while (existing.includes(`edit-${index}.md`)) index += 1
   const name = `edit-${index}.md`
+  const metadata = inheritedReportMeta(original.meta)
+  const reportId = original.reportId || name
   for (const root of cfg.outputs) {
     const target = reportDir(root, scope, period, key)
-    await mkdir(target, { recursive: true })
-    await writeFile(join(target, name), text, 'utf8')
-    await saveJson(join(target, 'current.json'), { current: name, reportId: original.reportId || name, kind: 'edit', updatedAt: new Date().toISOString() })
+    await writeCurrentReport(target, text, metadata, { current: name, reportId, kind: 'edit', updatedAt: new Date().toISOString() })
   }
   return { ok: true, name }
 }
@@ -1916,20 +2045,14 @@ function finalize(cfg, scope, period, key) {
 
 async function finalizeUnlocked(cfg, scope, period, key) {
   if (cfg.outputs.length === 0) return { ok: false, error: 'no-output' }
-  const dir = reportDir(cfg.outputs[0], scope, period, key)
-  const saved = await loadJson(join(dir, 'current.json'), null)
-  if (!saved || !saved.current) return { ok: false, error: 'nothing-to-finalize' }
-  const text = await readFile(join(dir, saved.current), 'utf8').catch(() => null)
-  if (text === null) return { ok: false, error: 'missing-source' }
+  const draft = await currentDraft(cfg, scope, period, key)
+  if (!draft.name) return { ok: false, error: 'nothing-to-finalize' }
+  if (draft.name === 'final.md') return { ok: true, name: 'final.md', at: draft.meta?.final?.at }
   const at = new Date().toISOString()
+  const metadata = { ...inheritedReportMeta(draft.meta), final: { at, from: draft.name } }
   for (const root of cfg.outputs) {
     const target = reportDir(root, scope, period, key)
-    await mkdir(target, { recursive: true })
-    await writeFile(join(target, 'final.md'), text, 'utf8')
-    const meta = (await loadJson(join(target, 'meta.json'), {})) || {}
-    meta.final = { at, from: saved.current }
-    await saveJson(join(target, 'meta.json'), meta)
-    await saveJson(join(target, 'current.json'), { current: 'final.md', reportId: saved.reportId || saved.current, kind: 'final', updatedAt: at })
+    await writeCurrentReport(target, draft.text, metadata, { current: 'final.md', reportId: draft.reportId, kind: 'final', updatedAt: at })
   }
   return { ok: true, name: 'final.md', at }
 }
@@ -1950,10 +2073,10 @@ async function tick(rt) {
         // 定稿了就不再自动改。
         if (drafts.some(item => item.name === 'final.md')) return true
         if (!drafts.some(item => item.name === 'draft.md')) return false
-        const meta = await loadJson(join(dir, 'meta.json'), {})
+        const meta = await readDraftMeta(dir, 'draft.md')
         const text = await readFile(join(dir, 'draft.md'), 'utf8').catch(() => null)
         // 草稿被人改过才跳过；没人动过就让定时任务刷新成最新一天的内容。
-        if (!meta.draftSha256 || text === null) return true
+        if (!meta?.draftSha256 || text === null) return true
         return sha256(text) !== meta.draftSha256
       },
       generate: ({ scope, period, key }) => generate(rt, cfg, scope, period, key, 'schedule'),
@@ -2015,7 +2138,7 @@ export function apply(ctx, rawConfig) {
     ctx,
     dataRoot,
     root,
-    maxSessions: Number.isFinite(config.maxSessions) ? Number(config.maxSessions) : MAX_SESSIONS,
+    maxSessions: Number.isFinite(config.maxSessions) && config.maxSessions > 0 ? Math.max(1, Math.floor(config.maxSessions)) : MAX_SESSIONS,
     running: false,
   }
 
@@ -2163,16 +2286,16 @@ export function apply(ctx, rawConfig) {
         try {
           if (req.method === 'GET') {
             const cfg = await loadConfig(rt)
-            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, schedule: cfg.schedule, schedules: cfg.schedules })
+            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, schedule: cfg.schedule, schedules: cfg.schedules })
           }
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const cfg = await updateConfig(rt, parsed)
           if (cfg && cfg.ok === false) return send(res, 400, cfg)
-          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, schedule: cfg.schedule, schedules: cfg.schedules })
+          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, schedule: cfg.schedule, schedules: cfg.schedules })
         } catch (error) {
-          send(res, 500, { ok: false, error: String((error && error.message) || error) })
+          send(res, 400, { ok: false, error: String((error && error.message) || error) })
         }
       },
     }),

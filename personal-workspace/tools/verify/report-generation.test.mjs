@@ -41,7 +41,7 @@ function fixture({ output = '', fail = false, items = [{ day: '2026-11-02', text
   }
   const api = runInNewContext(`${prompts}\n${definitions}\n({composeDaily, composeSpan})`, context)
   const compose = async (scope, period, sourceSessions = sessions) => {
-    const meta = { stats: { turns: 1, toolCalls: 0 }, counts: { codex: 1 }, projectScope: ['个人工作台'] }
+    const meta = { stats: { turns: 1, toolCalls: 0 }, counts: { codex: 1 }, projects: { 个人工作台: 1 } }
     const result = period === 'daily'
       ? await api.composeDaily({}, scope, '2026-11-02', range, sourceSessions, meta)
       : await api.composeSpan({}, {}, scope, period, '2026-W45', range, meta)

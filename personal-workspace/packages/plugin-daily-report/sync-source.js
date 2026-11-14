@@ -1,39 +1,98 @@
 /** Read-only session archive protocol v1. No imports from another plugin's implementation. */
 import { lstat, readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { containsPath } from './project-scope.js'
 const FORMAT = 'personal-session-archive/v1'
+const SESSION_DIRECTORY = /^(dsh|codex|claude|workbuddy)-[a-f0-9]{24}$/
 async function json(file) { return JSON.parse(await readFile(file, 'utf8')) }
-export async function collectArchiveRange(root, start, end) {
-  if ((await lstat(root)).isSymbolicLink()) throw new Error('会话仓库不能是目录联接')
-  if ((await json(join(root, '.session-archive.json'))).format !== FORMAT) throw new Error('不是受支持的会话仓库')
+export async function archiveRootOf(path) {
+  if (!isAbsolute(path)) return null
+  let cursor = resolve(path)
+  while (true) {
+    try {
+      if ((await json(join(cursor, '.session-archive.json')))?.format === FORMAT) return cursor
+    } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error }
+    const parent = dirname(cursor)
+    if (parent === cursor) return null
+    cursor = parent
+  }
+}
+
+function archiveProjectName(root, directory, meta, depth) {
+  const parts = relative(root, directory).split(sep)
+  if (depth !== 4) return parts.at(-2)
+  if (typeof meta.project === 'string' && meta.project.trim()) return meta.project.trim()
+  if (containsPath(meta.projectPath, meta.cwd)) {
+    const path = meta.projectPath.replace(/\\/g, '/').replace(/\/+$/, '')
+    const child = meta.cwd.replace(/\\/g, '/').slice(path.length).split('/').filter(Boolean)[0]
+    if (child) return child
+  }
+  return parts[0]
+}
+export async function collectArchiveRange(root, start, end, { projectOnly = false } = {}) {
+  const selected = resolve(root)
+  root = await archiveRootOf(selected)
+  if (!root) throw new Error('不是受支持的会话仓库')
+  const parts = relative(root, selected).split(sep).filter(Boolean)
+  const projectError = '请选择会话同步库中的具体项目目录，或直接存放会话的顶层目录'
+  if (projectOnly && (![1, 2].includes(parts.length) || parts[0].startsWith('.') || SESSION_DIRECTORY.test(parts.at(-1)))) throw new Error(projectError)
+  let cursor = root
+  for (const part of ['', ...parts]) {
+    if (part) cursor = join(cursor, part)
+    if ((await lstat(cursor)).isSymbolicLink()) throw new Error('会话目录不能是符号链接或目录联接')
+  }
   const sessions = new Map(), devices = [], errors = []
-  const queue = [{ dir: root, depth: 0 }]
+  const projects = new Set()
+  const depth = parts.length
+  const maxDepth = projectOnly ? depth + 1 : 4
+  let hasDirectSessions = false
+  const queue = [{ dir: selected, depth }]
   while (queue.length) {
     const { dir, depth } = queue.pop()
     for (const item of await readdir(dir, { withFileTypes: true })) {
-      if (item.isSymbolicLink() || item.name === '.git') continue
+      if (item.isSymbolicLink() || item.name === '.git' || (depth === 0 && item.name === '.devices')) continue
       const file = join(dir, item.name)
-      if (item.isDirectory()) { if (depth < 4) queue.push({ dir: file, depth: depth + 1 }); continue }
-      if (depth === 1 && dir === join(root, '.devices') && item.name.endsWith('.json')) {
-        try { devices.push(await json(file)) } catch (error) { errors.push({ path: file, message: error.message }) }
+      if (item.isDirectory()) {
+        if (depth < maxDepth && (!projectOnly || SESSION_DIRECTORY.test(item.name))) queue.push({ dir: file, depth: depth + 1 })
+        continue
       }
-      if (depth !== 4 || item.name !== 'meta.json') continue
+      if ((projectOnly ? depth !== maxDepth : ![2, 3, 4].includes(depth)) || item.name !== 'meta.json') continue
       try {
         const meta = await json(file)
         if (meta.format !== FORMAT || !['dsh', 'codex', 'claude', 'workbuddy'].includes(meta.source)) throw new Error('不支持的会话格式')
+        if (depth !== 4 && (!basename(dir).startsWith(meta.source + '-') || !SESSION_DIRECTORY.test(basename(dir)))) throw new Error('会话目录格式不正确')
+        if (projectOnly) hasDirectSessions = true
         const messages = join(dir, 'messages.jsonl')
         if ((await lstat(messages)).isSymbolicLink()) throw new Error('消息文件为符号链接')
+        const archiveProject = archiveProjectName(root, dir, meta, depth)
+        projects.add(archiveProject)
         const events = (await readFile(messages, 'utf8')).split('\n').filter(Boolean).map(x => JSON.parse(x)).filter(x => x.time >= start && x.time < end)
         if (!events.length) continue
         const id = meta.source === 'dsh' ? meta.sessionId : meta.source + ':' + meta.sessionId
         const key = id + ':' + String(meta.cwd).toLowerCase().replace(/\\/g, '/')
         let session = sessions.get(key)
-        if (!session) { session = { ...meta, id, events: new Map() }; sessions.set(key, session) }
-        for (const event of events) session.events.set(event.id, event)
+        if (!session) { session = { ...meta, archived: true, archivePaths: [], archiveProject, id, events: new Map() }; sessions.set(key, session) }
+        else if (!session.category && meta.category) Object.assign(session, { category: meta.category, project: meta.project, projectPath: meta.projectPath, cwd: meta.cwd })
+        if (depth !== 4) session.archiveProject = archiveProject
+        if (!session.archivePaths.includes(dir)) session.archivePaths.push(dir)
+        for (const event of events) if (depth !== 4 || !session.events.has(event.id)) session.events.set(event.id, event)
       } catch (error) { errors.push({ path: file, message: error.message }) }
     }
   }
-  return { sessions: [...sessions.values()].map(x => ({ ...x, events: [...x.events.values()].sort((a, b) => a.time - b.time) })), devices, errors }
+  if (projectOnly && parts.length === 1 && !hasDirectSessions && !errors.length) throw new Error(projectError)
+  const deviceDir = join(root, '.devices')
+  try {
+    if ((await lstat(deviceDir)).isDirectory()) {
+      for (const item of await readdir(deviceDir, { withFileTypes: true })) {
+        if (!item.isFile() || !item.name.endsWith('.json')) continue
+        const file = join(deviceDir, item.name)
+        try { devices.push(await json(file)) } catch (error) { errors.push({ path: file, message: error.message }) }
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') errors.push({ path: deviceDir, message: error.message })
+  }
+  return { sessions: [...sessions.values()].map(x => ({ ...x, events: [...x.events.values()].sort((a, b) => a.time - b.time) })), projects: [...projects], devices, errors }
 }
 
 function turnKey(turn) {
@@ -57,9 +116,10 @@ function combine(left, right) {
 export function mergeSessionEntries(entries, makeEntry) {
   const sessions = new Map()
   for (const entry of entries) {
-    const key = entry.source + ':' + entry.id + ':' + String(entry.cwd).toLowerCase().replace(/\\/g, '/')
+    const key = JSON.stringify([entry.projectKey, entry.source, entry.id, String(entry.cwd).toLowerCase().replace(/\\/g, '/')])
     let previous = sessions.get(key)
-    if (!previous) { previous = { ...entry, turnsByKey: new Map() }; sessions.set(key, previous) }
+    if (!previous) { previous = { ...entry, archivePaths: [...entry.archivePaths || []], turnsByKey: new Map() }; sessions.set(key, previous) }
+    else previous.archivePaths = [...new Set([...previous.archivePaths, ...entry.archivePaths || []])]
     for (const turn of entry.turns) {
       const key = turnKey(turn), old = previous.turnsByKey.get(key)
       if (!old) previous.turnsByKey.set(key, { ...turn, requests: [...turn.requests], actions: [...turn.actions], results: [...turn.results], errors: [...turn.errors] })
@@ -69,7 +129,8 @@ export function mergeSessionEntries(entries, makeEntry) {
       }
     }
   }
-  return [...sessions.values()].map(entry => ({ ...makeEntry(entry, [...entry.turnsByKey.values()].sort((a, b) => a.startedAt - b.startedAt)), project: entry.project }))
+  return [...sessions.values()].map(({ turnsByKey, ...entry }) =>
+    makeEntry(entry, [...turnsByKey.values()].sort((left, right) => left.startedAt - right.startedAt)))
 }
 
 /** Local WorkBuddy transcript reader, so a collector's own WorkBuddy chats also enter reports. */

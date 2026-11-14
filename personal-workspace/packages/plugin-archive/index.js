@@ -12,12 +12,13 @@ import { parseCron, cronMatches, nextCronAt } from './cron.js'
  */
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 
 export const inject = ['webServer']
 
-const VERSION = '0.4.0'
+const VERSION = '0.4.1'
 const TZ = 'Asia/Shanghai'
 const LOCK_TTL_MS = 15 * 60_000
 const MAX_DEPTH = 12
@@ -52,13 +53,6 @@ const DEFAULT_PROJECTS = [
   { id: 'tools', name: '工具资料', keywords: ['漏洞', 'Proxifier', 'mcp', 'MCP', 'cli_eval', '模板', '实验 ', '知识库', '配置', '打开演示', '演示页', '完整包'] },
 ]
 
-const DEFAULT_SOURCES = [
-  {
-    path: 'D:\\xwechat_files\\wxid_q22dygzkogms12_133f\\msg\\file',
-    exclude: ['~$*', '*.tmp', '*.crdownload', '*实验 *'],
-  },
-]
-
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
 
 /** @param {Date} date */
@@ -82,8 +76,6 @@ function layout(root) {
     index: join(meta, 'index.json'),
     learned: join(meta, 'learned.json'),
     runs: join(meta, 'runs'),
-    history: join(root, HISTORY_NAME),
-    pending: join(root, PENDING_NAME),
   }
 }
 
@@ -114,7 +106,7 @@ function defaultConfig(rt) {
   return {
     version: 1,
     roots: [resolve(rt.defaultRoot)],
-    sources: DEFAULT_SOURCES,
+    sources: [],
     projects: DEFAULT_PROJECTS,
     extensions: DEFAULT_EXTENSIONS,
     schedule: { enabled: false, cron: DEFAULT_CRON },
@@ -166,7 +158,7 @@ async function loadConfig(rt) {
   const raw = (await loadJson(file, null)) || defaultConfig(rt)
   const cfg = {
     roots: normalizeRoots(raw.roots, rt.defaultRoot),
-    sources: normalizeSources(Array.isArray(raw.sources) ? raw.sources : DEFAULT_SOURCES),
+    sources: normalizeSources(Array.isArray(raw.sources) ? raw.sources : []),
     projects: Array.isArray(raw.projects) && raw.projects.length > 0
       ? raw.projects.map((item, i) => ({
           id: String(item && item.id ? item.id : 'project-' + (i + 1)),
@@ -347,14 +339,12 @@ async function hashOf(file) {
 async function copyVerified(src, destDir, destName, before) {
   await mkdir(destDir, { recursive: true })
   const tmp = join(destDir, `.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`)
-  const hash = createHash('sha256')
   let bytes = 0
   try {
     await new Promise((resolvePromise, reject) => {
       const reader = createReadStream(src)
       const writer = createWriteStream(tmp)
       reader.on('data', (chunk) => {
-        hash.update(chunk)
         bytes += chunk.length
       })
       reader.on('error', reject)
@@ -368,9 +358,8 @@ async function copyVerified(src, destDir, destName, before) {
         throw Object.assign(new Error('source changed during copy'), { code: 'source-changed' })
       }
     }
-    const dest = join(destDir, destName)
-    await rename(tmp, dest)
-    return { sha256: hash.digest('hex'), bytes, dest }
+    await rename(tmp, join(destDir, destName))
+    return { bytes }
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
     throw error
@@ -1011,8 +1000,7 @@ function send(res, status, body) {
  * @param {Record<string, unknown>} [rawConfig]
  */
 export function apply(ctx, rawConfig) {
-  const defaultRoot = resolve(String((rawConfig && rawConfig.root) || 'D:\\WorkingSet\\深水工作\\文档库'))
-  if (!isAbsolute(defaultRoot)) throw new Error('archive root must be absolute: ' + defaultRoot)
+  const defaultRoot = resolve(String((rawConfig && rawConfig.root) || join(homedir(), 'Documents', '文档库')))
   const rt = { defaultRoot }
 
   ctx.effect(() => startScheduler(rt), 'archive.scheduler')

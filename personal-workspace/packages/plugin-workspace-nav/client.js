@@ -7,44 +7,41 @@ window.__ModuleLoader__.load({
 
     const NAV_SLOT = 'workspace.nav.entry'
 
+    /**
+     * PDSH 分组（侧栏脚部，设置上方）
+     *
+     * 为什么不在「插件」那一组：sidebar.panellist 的行是宿主渲染的按钮，
+     * 插件只提供 {id, label, order} 和图标，点击由宿主直接打开对应面板，
+     * 挂不了展开菜单。
+     * 能自定义内容、并就地展开的位置是 sidebar.footer.action（脚部），
+     * 所以分组放在这里：点 PDSH 就地展开四个子项，不跳页面。
+     */
+
     const C = {
-      layer1: 'var(--dsw-alias-bg-layer-1, #f7f8fa)',
       layer2: 'var(--dsw-alias-bg-layer-2, #eef0f4)',
-      border: 'var(--dsw-alias-border-l1, rgba(0,0,0,0.08))',
       text: 'var(--dsw-alias-label-primary, #111827)',
       dim: 'var(--dsw-alias-label-secondary, #6b7280)',
       brand: 'var(--dsw-alias-brand-primary, #2563eb)',
     }
 
-    const S = {
-      bar: {
-        position: 'fixed',
-        top: 4,
-        left: 200,
-        height: 32,
-        zIndex: 50,
-        display: 'flex',
-        alignItems: 'center',
-        pointerEvents: 'auto',
-        WebkitAppRegion: 'no-drag',
-        whiteSpace: 'nowrap',
-        fontFamily: 'inherit',
-      },
-    }
-
     const CSS = [
-      '.pw-ws-nav-group{display:flex;align-items:center;gap:4px;padding:4px;height:32px;box-sizing:border-box;border-radius:10px;background:' + C.layer1 + ';border:1px solid ' + C.border + '}',
-      '.pw-ws-nav-item{border:none;background:transparent;color:' + C.dim + ';border-radius:8px;padding:0 12px;height:24px;font-size:12px;line-height:1;font-family:inherit;cursor:pointer;white-space:nowrap}',
-      '.pw-ws-nav-item:hover{background:' + C.layer2 + ';color:' + C.text + '}',
-      '.pw-ws-nav-item:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
-      '.pw-ws-nav-trigger{display:flex;align-items:center;gap:4px;height:32px;padding:0 12px;border:1px solid ' + C.border + ';border-radius:10px;background:' + C.layer1 + ';color:' + C.dim + ';font-size:12px;font-family:inherit;cursor:pointer}',
-      '.pw-ws-nav-trigger:hover{background:' + C.layer2 + ';color:' + C.text + '}',
-      '.pw-ws-nav-trigger:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
-      '.pw-ws-nav-menu{position:absolute;top:36px;left:0;z-index:60;min-width:160px;padding:4px;background:' + C.layer1 + ';border:1px solid ' + C.border + ';border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.12);display:grid;gap:4px}',
-      '.pw-ws-nav-menu-item{border:none;background:transparent;color:' + C.text + ';border-radius:8px;padding:0 12px;height:32px;font-size:12px;font-family:inherit;text-align:left;cursor:pointer;white-space:nowrap}',
-      '.pw-ws-nav-menu-item:hover{background:' + C.layer2 + '}',
-      '.pw-ws-nav-menu-item:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:-2px}',
-      '.pw-ws-nav,.pw-ws-nav *{-webkit-app-region:no-drag!important}',
+      '.pw-pdsh{display:flex;flex-direction:column;gap:2px;width:100%;min-width:0;font-family:inherit}',
+      '.pw-pdsh-head{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 8px;border:none;background:transparent;color:' + C.dim + ';border-radius:8px;font-size:13px;line-height:1;font-family:inherit;cursor:pointer;text-align:left}',
+      '.pw-pdsh-head:hover{background:' + C.layer2 + ';color:' + C.text + '}',
+      '.pw-pdsh-head[aria-expanded="true"]{color:' + C.text + '}',
+      '.pw-pdsh-head:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:-2px}',
+      '.pw-pdsh-icon{flex:none;display:flex;align-items:center;justify-content:center;width:16px;height:16px;color:inherit}',
+      '.pw-pdsh-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.pw-pdsh-caret{flex:none;font-size:10px;line-height:1;opacity:.7}',
+      '.pw-pdsh-list{display:flex;flex-direction:column;gap:2px;padding:2px 0 2px 0}',
+      '.pw-pdsh-item{display:flex;align-items:center;width:100%;height:30px;padding:0 8px 0 32px;border:none;background:transparent;color:' + C.dim + ';border-radius:8px;font-size:13px;line-height:1;font-family:inherit;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.pw-pdsh-item:hover{background:' + C.layer2 + ';color:' + C.text + '}',
+      '.pw-pdsh-item:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:-2px}',
+      '.pw-pdsh-rail{display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:none;background:transparent;color:' + C.dim + ';border-radius:8px;font-family:inherit;cursor:pointer}',
+      '.pw-pdsh-rail:hover{background:' + C.layer2 + ';color:' + C.text + '}',
+      '.pw-pdsh-rail:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
+      '.pw-pdsh-flyout{position:fixed;z-index:1000;width:150px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);overflow:auto;box-sizing:border-box;padding:4px;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.12)}',
+      '.pw-pdsh-flyout .pw-pdsh-item{padding:0 8px}',
     ].join('\n')
 
     function labelOf(options) {
@@ -59,7 +56,7 @@ window.__ModuleLoader__.load({
       return typeof value === 'string' ? value : ''
     }
 
-    /** 只读导航入口注册；不关心入口来自哪个插件。 */
+    /** 只读子项注册；不关心入口来自哪个插件。 */
     function readEntries(slots) {
       if (!slots || typeof slots.entriesOfSlot !== 'function') return []
       const seen = new Set()
@@ -75,15 +72,38 @@ window.__ModuleLoader__.load({
       return items.sort((left, right) => left.order - right.order || left.label.localeCompare(right.label))
     }
 
-    const COMPACT_QUERY = '(max-width: 840px)'
+    function PdshIcon() {
+      return h('svg', {
+        width: 16,
+        height: 16,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': true,
+        style: { display: 'block' },
+      },
+      h('rect', { x: 1.5, y: 1.5, width: 5.5, height: 5.5, rx: 1.4, stroke: 'currentColor', strokeWidth: 1.3 }),
+      h('rect', { x: 9, y: 1.5, width: 5.5, height: 5.5, rx: 1.4, stroke: 'currentColor', strokeWidth: 1.3 }),
+      h('rect', { x: 1.5, y: 9, width: 5.5, height: 5.5, rx: 1.4, stroke: 'currentColor', strokeWidth: 1.3 }),
+      h('rect', { x: 9, y: 9, width: 5.5, height: 5.5, rx: 1.4, stroke: 'currentColor', strokeWidth: 1.3 }))
+    }
 
-    function NavBar({ slots, getLayout }) {
+    function PdshGroup({ slots, getLayout, wide }) {
       const [items, setItems] = useState(() => readEntries(slots))
-      const [compact, setCompact] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(COMPACT_QUERY).matches)
-      const [openMenu, setOpenMenu] = useState(false)
-      const rootRef = useRef(null)
-      const triggerRef = useRef(null)
-      const menuRef = useRef(null)
+      const [open, setOpen] = useState(false)
+      const group = useRef(null)
+      const trigger = useRef(null)
+
+      useEffect(() => {
+        if (!open || wide !== false) return
+        const dismiss = event => { if (!group.current?.contains(event.target)) setOpen(false) }
+        const close = () => setOpen(false)
+        document.addEventListener('pointerdown', dismiss)
+        window.addEventListener('resize', close)
+        return () => {
+          document.removeEventListener('pointerdown', dismiss)
+          window.removeEventListener('resize', close)
+        }
+      }, [open, wide])
 
       useEffect(() => {
         if (!slots) return undefined
@@ -99,32 +119,7 @@ window.__ModuleLoader__.load({
         return typeof dispose === 'function' ? dispose : undefined
       }, [slots])
 
-      useEffect(() => {
-        if (typeof window.matchMedia !== 'function') return undefined
-        const query = window.matchMedia(COMPACT_QUERY)
-        const sync = () => {
-          setCompact(query.matches)
-          if (!query.matches) setOpenMenu(false)
-        }
-        sync()
-        if (typeof query.addEventListener === 'function') query.addEventListener('change', sync)
-        else if (typeof query.addListener === 'function') query.addListener(sync)
-        return () => {
-          if (typeof query.removeEventListener === 'function') query.removeEventListener('change', sync)
-          else if (typeof query.removeListener === 'function') query.removeListener(sync)
-        }
-      }, [])
-
-      useEffect(() => {
-        if (!openMenu) return undefined
-        const onDown = (event) => {
-          if (rootRef.current && !rootRef.current.contains(event.target)) setOpenMenu(false)
-        }
-        document.addEventListener('mousedown', onDown, true)
-        return () => document.removeEventListener('mousedown', onDown, true)
-      }, [openMenu])
-
-      const open = (id) => {
+      const openPanel = (id) => {
         const layout = getLayout ? getLayout() : null
         if (!layout || typeof layout.selectPanel !== 'function') return
         try {
@@ -135,87 +130,69 @@ window.__ModuleLoader__.load({
       }
 
       const choose = (id) => {
-        setOpenMenu(false)
-        if (triggerRef.current) triggerRef.current.focus({ preventScroll: true })
-        open(id)
+        setOpen(false)
+        trigger.current?.focus()
+        openPanel(id)
       }
-
-      const onMenuKeyDown = (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          setOpenMenu(false)
-          if (triggerRef.current) triggerRef.current.focus({ preventScroll: true })
-          return
-        }
-        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
-        event.preventDefault()
-        const nodes = menuRef.current ? Array.from(menuRef.current.querySelectorAll('[role="menuitem"]')) : []
-        if (nodes.length === 0) return
-        const current = nodes.indexOf(document.activeElement)
-        let next = current
-        if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % nodes.length
-        if (event.key === 'ArrowUp') next = current < 0 ? nodes.length - 1 : (current - 1 + nodes.length) % nodes.length
-        if (event.key === 'Home') next = 0
-        if (event.key === 'End') next = nodes.length - 1
-        if (nodes[next]) nodes[next].focus()
+      const onKeyDown = event => {
+        if (event.key !== 'Escape' || !open) return
+        event.stopPropagation()
+        setOpen(false)
+        trigger.current?.focus()
       }
+      const entries = () => items.map(item => h('button', {
+        key: item.id,
+        type: 'button',
+        className: 'pw-pdsh-item',
+        onClick: () => choose(item.id),
+      }, item.label))
 
       if (items.length === 0) return null
 
-      if (compact) {
-        return h(
-          'div',
-          { style: S.bar, className: 'pw-ws-nav', 'data-pw-nav': '1', ref: rootRef },
-          h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
-          h(
-            'button',
-            {
-              ref: triggerRef,
-              type: 'button',
-              className: 'pw-ws-nav-trigger',
-              'aria-haspopup': 'menu',
-              'aria-expanded': openMenu,
-              onClick: () => setOpenMenu((value) => !value),
-              onKeyDown: (event) => {
-                if (event.key !== 'ArrowDown') return
-                event.preventDefault()
-                setOpenMenu(true)
-              },
-            },
-            '导航',
-            h('span', { 'aria-hidden': true, style: { fontSize: 10, lineHeight: 1 } }, '▾'),
-          ),
-          openMenu
-            ? h(
-                'div',
-                { className: 'pw-ws-nav-menu', role: 'menu', 'aria-label': '工作台面板', ref: menuRef, onKeyDown: onMenuKeyDown },
-                items.map((item, index) =>
-                  h('button', {
-                    key: item.id,
-                    type: 'button',
-                    role: 'menuitem',
-                    className: 'pw-ws-nav-menu-item',
-                    autoFocus: index === 0,
-                    onClick: () => choose(item.id),
-                  }, item.label),
-                ),
-              )
-            : null,
-        )
+      if (wide === false) {
+        const rect = open ? trigger.current?.getBoundingClientRect() : null
+        return h('div', { ref: group, onKeyDown,
+          onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) },
+        }, h('button', {
+          ref: trigger,
+          type: 'button',
+          className: 'pw-pdsh-rail',
+          'aria-label': 'PDSH',
+          title: 'PDSH',
+          'aria-expanded': items.length > 1 ? open : undefined,
+          onClick: () => {
+            if (items.length === 1) openPanel(items[0].id)
+            else setOpen((value) => !value)
+          },
+        },
+        h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
+        h(PdshIcon)),
+        rect && items.length > 1 ? h('div', {
+          className: 'pw-pdsh-list pw-pdsh-flyout',
+          role: 'group',
+          'aria-label': 'PDSH',
+          style: {
+            left: Math.max(8, Math.min(rect.right + 8, window.innerWidth - 158)),
+            top: Math.max(8, Math.min(rect.top, window.innerHeight - (items.length * 32 + 16))),
+          },
+        }, entries()) : null)
       }
 
-      return h(
-        'div',
-        { style: S.bar, className: 'pw-ws-nav', 'data-pw-nav': '1', ref: rootRef },
+      return h('div', { className: 'pw-pdsh', onKeyDown },
         h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
-        h(
-          'div',
-          { className: 'pw-ws-nav-group', role: 'navigation', 'aria-label': '工作台面板' },
-          items.map((item) =>
-            h('button', { key: item.id, type: 'button', className: 'pw-ws-nav-item', onClick: () => open(item.id) }, item.label),
-          ),
-        ),
-      )
+        h('button', {
+          ref: trigger,
+          type: 'button',
+          className: 'pw-pdsh-head',
+          'aria-expanded': open,
+          onClick: () => setOpen((value) => !value),
+        },
+        h('span', { className: 'pw-pdsh-icon' }, h(PdshIcon)),
+        h('span', { className: 'pw-pdsh-title' }, 'PDSH'),
+        h('span', { className: 'pw-pdsh-caret', 'aria-hidden': true }, open ? '▾' : '▸')),
+        open
+          ? h('div', { className: 'pw-pdsh-list', role: 'group', 'aria-label': 'PDSH' }, entries())
+          : null)
     }
 
     return {
@@ -237,15 +214,16 @@ window.__ModuleLoader__.load({
           return null
         }
         const slots = ctx.slots
-        ctx.slots.inject('shell.overlay', () =>
+
+        ctx.slots.inject('sidebar.footer.action', () =>
           ctx.slots.register(
             {
-              name: 'shell.overlay',
+              name: 'sidebar.footer.action',
               id: 'workspace-nav',
               order: 4,
               children: { [NAV_SLOT]: { kind: 'list', scope: 'root' } },
             },
-            () => h(NavBar, { slots, getLayout }),
+            (props) => h(PdshGroup, { slots, getLayout, wide: props && props.wide }),
           ),
         )
       },

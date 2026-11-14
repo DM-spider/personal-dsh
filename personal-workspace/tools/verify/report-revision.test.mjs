@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm'
 
 // 使用真实文件和生产读写流程，只替换模型及期间校验，不访问用户报告。
 const source = await fs.readFile(new URL('../../packages/plugin-daily-report/index.js', import.meta.url), 'utf8')
-const names = ['loadJson', 'saveJson', 'reportDir', 'listDrafts', 'pickDraftName', 'withReportWrite', 'writeReport', 'writeReportUnlocked', 'currentDraft', 'annotationFile', 'emptyAnnotations', 'normalizeForMatch', 'loadAnnotationFile', 'updateAnnotationFile', 'writeModificationNotes', 'readAnnotations', 'annotationBelongsTo', 'normalizeNote', 'annotationPayload', 'annotationTarget', 'createAnnotation', 'createAnnotationUnlocked', 'replaceReportText', 'editAnnotation', 'removeAnnotation', 'annotationInput', 'cleanModelText', 'reviseReport', 'saveDraft', 'saveDraftUnlocked']
+const names = ['loadJson', 'saveJson', 'reportDir', 'listDrafts', 'pickDraftName', 'readDraftMeta', 'withReportWrite', 'writeReport', 'writeCurrentReport', 'inheritedReportMeta', 'writeReportUnlocked', 'currentDraft', 'annotationFile', 'emptyAnnotations', 'normalizeForMatch', 'loadAnnotationFile', 'updateAnnotationFile', 'writeModificationNotes', 'readAnnotations', 'annotationBelongsTo', 'normalizeNote', 'annotationPayload', 'annotationTarget', 'createAnnotation', 'createAnnotationUnlocked', 'replaceReportText', 'editAnnotation', 'removeAnnotation', 'annotationInput', 'cleanModelText', 'reviseReport', 'saveDraft', 'saveDraftUnlocked', 'finalize', 'finalizeUnlocked']
 const definitions = names.map(name => {
   const start = source.search(new RegExp(`(?:async )?function ${name}\\(`))
   const end = source.indexOf('\n}', start) + 2
@@ -145,4 +145,39 @@ test('readable export failures report a warning while preserving the original an
   assert.equal((await f.annotations()).items.length, 1)
   await f.api.editAnnotation(f.cfg, { ...f.target, id: result.item.id, note: '再次编辑' })
   assert.match(await fs.readFile(join((await f.draft()).dir, '.review/修改说明.md'), 'utf8'), /再次编辑/)
+})
+
+test('one meta file tracks the current report without borrowing statistics for old drafts', async t => {
+  const f = await fixture(t)
+  const first = await f.draft()
+  await f.add()
+  await fs.writeFile(join(first.dir, first.name), initial + '\n手工改动。', 'utf8')
+  await f.api.writeReport(...f.args, revised, { generatedAt: new Date().toISOString(), stats: { sessions: 2 } })
+  const second = await f.draft()
+  assert.equal(second.name, 'draft-1.md')
+  assert.equal(second.meta.stats.sessions, 2)
+  assert.equal((await f.api.currentDraft(...f.args, first.name)).meta, null)
+  await f.api.writeReport(...f.args, revised, { generatedAt: new Date().toISOString(), stats: { sessions: 3 } })
+  assert.equal((await f.draft()).name, 'draft-2.md')
+  assert.equal((await fs.readFile(join(first.dir, first.name), 'utf8')).endsWith('手工改动。'), true)
+  assert.equal((await f.api.currentDraft(...f.args, second.name)).meta, null)
+  await f.api.finalize(...f.args)
+  assert.equal((await f.draft()).meta.final.from, 'draft-2.md')
+  await f.api.writeReport(...f.args, revised, { generatedAt: new Date().toISOString(), stats: { sessions: 4 } })
+  const final = await f.api.currentDraft(...f.args, 'final.md')
+  assert.equal(final.meta, null)
+  assert.equal(final.text, revised)
+  assert.equal(existsSync(join(first.dir, '.meta')), false)
+  assert.equal((await f.draft()).meta.output, undefined)
+})
+
+test('a legacy metadata checksum for a newer draft cannot release an edited base draft', async t => {
+  const f = await fixture(t)
+  const first = await f.draft()
+  await fs.writeFile(join(first.dir, 'draft-1.md'), first.text)
+  await fs.writeFile(join(first.dir, 'meta.json'), JSON.stringify({ draftSha256: first.sha, stats: { sessions: 5 } }))
+  await fs.writeFile(join(first.dir, 'current.json'), JSON.stringify({ current: 'draft-1.md', kind: 'draft' }))
+  assert.equal((await f.draft()).meta.stats.sessions, 5)
+  const next = await f.api.writeReport(...f.args, revised, { generatedAt: new Date().toISOString() })
+  assert.equal(next, 'draft-2.md')
 })

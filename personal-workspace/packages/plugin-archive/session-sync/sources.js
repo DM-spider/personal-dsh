@@ -1,23 +1,69 @@
 /** Read-only adapters. Canonical message event protocol v1, independent of report summaries. */
 import { createHash } from 'node:crypto'
 import { readdir, readFile, lstat, open } from 'node:fs/promises'
-import { basename, join, posix, win32 } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join, posix, win32 } from 'node:path'
 
 export const DAY = 86_400_000
 /** 默认采集窗口（天）；面板可改，validateConfig 限制在 1–365。 */
 export const DEFAULT_WINDOW_DAYS = 7
 export const hash = value => createHash('sha256').update(String(value)).digest('hex')
-export const pathKey = value => (win32.isAbsolute(String(value || '')) ? win32.normalize(String(value)) : posix.normalize(String(value || ''))).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+export const pathKey = value => (win32.isAbsolute(String(value || '')) ? win32.normalize(String(value)) : posix.normalize(String(value || ''))).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() || '/'
 export const safeName = value => (String(value).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').slice(0, 48) || 'unknown').replace(/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i, '_$1$2')
 export function projectOf(cwd, root) {
   const key = pathKey(cwd), base = pathKey(root)
-  if (!key.startsWith(base + '/')) return null
-  const name = key.slice(base.length + 1).split('/')[0]
+  if (key === base || !key.startsWith(base === '/' ? base : base + '/')) return null
+  const name = key.slice(base === '/' ? 1 : base.length + 1).split('/')[0]
   if (!name || name === '.' || name === '..') return null
   const path = String(root).replace(/[\\/]+$/, '') + (String(root).includes('\\') ? '\\' : '/') + name
   // 仓库里的项目目录直接用项目名（项目根目录下第一级目录，统一小写），不再附路径指纹。
   return { path, key: safeName(name) }
 }
+
+const projectMarkers = new Set(['.git', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'pom.xml', 'Package.swift', 'Makefile'])
+const supportDirectories = new Set(['node_modules', 'src', 'lib', 'test', 'tests', 'docs', 'dist', 'build', 'target', 'vendor', 'assets', 'public', 'scripts', 'config', 'coverage', 'venv', '__pycache__'])
+
+export function createSessionProjectResolver(config) {
+  const legacyScopes = Array.isArray(config.categories)
+  const roots = legacyScopes ? config.categories.map(item => item.path) : [config.projectRoot]
+  const scopes = roots.filter(Boolean).map(pathKey).sort((a, b) => b.length - a.length)
+  const defaultScope = !legacyScopes && scopes[0] === pathKey(homedir())
+  const markerCache = new Map(), projectCache = new Map()
+  const hasMarker = (dir, foreign) => {
+    if (foreign) return false
+    if (!markerCache.has(dir)) markerCache.set(dir, readdir(dir).then(entries => entries.some(name => projectMarkers.has(name)), () => false))
+    return markerCache.get(dir)
+  }
+  async function locate(cwd) {
+    if (typeof cwd !== 'string' || !(posix.isAbsolute(cwd) || win32.isAbsolute(cwd))) return null
+    const flavor = /^[a-z]:[\\/]|^\\\\|^\/\//i.test(cwd) ? win32 : posix
+    const dir = flavor.normalize(cwd)
+    const key = pathKey(dir)
+    const scope = scopes.find(base => key === base || key.startsWith(base === '/' ? base : base + '/'))
+    if (!scope || (defaultScope && key === scope)) return null
+    const foreign = !isAbsolute(dir)
+    const lineage = []
+    for (let current = dir; ; current = flavor.dirname(current)) {
+      const atRoot = pathKey(current) === scope
+      lineage.unshift(current)
+      if (!(defaultScope && atRoot) && await hasMarker(current, foreign)) return at(current)
+      if (atRoot || flavor.dirname(current) === current) break
+    }
+    const support = lineage.findIndex((path, index) => index > 0 && supportDirectories.has(flavor.basename(path).toLowerCase()))
+    return at(lineage[(support > 0 ? support : lineage.length) - 1])
+
+    function at(path) {
+      const name = flavor.basename(path)
+      return name ? { project: { path, name, key: safeName(name.toLowerCase()) } } : null
+    }
+  }
+  return cwd => {
+    if (!projectCache.has(cwd)) projectCache.set(cwd, locate(cwd))
+    return projectCache.get(cwd)
+  }
+}
+
+export const outsideProjectCode = config => Array.isArray(config.categories) ? 'outside-categories' : 'outside-project-root'
 
 /** Identify standard folders or sample custom folders without reading entire transcripts. */
 export async function detectSourceKind(path) {
@@ -133,15 +179,15 @@ function normalizeRow(kind, row) {
   return result
 }
 
-export async function collectSources(config, sessionQuery, now = Date.now()) {
+export async function collectSources(config, sessionQuery, now = Date.now(), locate = createSessionProjectResolver(config)) {
   const days = Number.isInteger(config.windowDays) && config.windowDays > 0 ? config.windowDays : DEFAULT_WINDOW_DAYS
   const start = now - days * DAY, sessions = new Map(), errors = [], warnings = []
-  const keep = (kind, id, cwd, title, rows) => {
-    const project = projectOf(cwd, config.projectRoot)
-    if (!project) { warnings.push({ source: kind, code: 'outside-project-root', sessionId: id }); return }
+  const keep = async (kind, id, cwd, title, rows) => {
+    const location = await locate(cwd)
+    if (!location) { warnings.push({ source: kind, code: outsideProjectCode(config), sessionId: id }); return }
     const key = kind + ':' + id
     let entry = sessions.get(key)
-    if (!entry) { entry = { id: key, sessionId: id, source: kind, cwd, project, title: title || '', events: [] }; sessions.set(key, entry) }
+    if (!entry) { entry = { id: key, sessionId: id, source: kind, cwd, ...location, title: title || '', events: [] }; sessions.set(key, entry) }
     const occurrences = new Map()
     for (const row of rows) for (const event of normalizeRow(kind, row)) {
       if (event.time < start || event.time > now) continue
@@ -162,7 +208,7 @@ export async function collectSources(config, sessionQuery, now = Date.now()) {
             const snapshot = await sessionQuery.readSession(header.id)
             const events = snapshot?.events || []
             const title = events.filter(x => x.type === 'session/title').at(-1)?.data?.title || ''
-            keep('dsh', String(header.id), header.cwd || snapshot?.header?.cwd || '', title, events)
+            await keep('dsh', String(header.id), header.cwd || snapshot?.header?.cwd || '', title, events)
           } catch (error) { errors.push({ source: 'dsh', sessionId: header.id, message: error.message }) }
         }
         continue
@@ -182,7 +228,7 @@ export async function collectSources(config, sessionQuery, now = Date.now()) {
           const cwd = metadata.cwd || withCwd?.cwd || ''
           const id = metadata.id || rows.find(x => x.sessionId)?.sessionId || basename(file, '.jsonl')
           const title = rows.find(x => x.type === 'ai-title')?.aiTitle || ''
-          keep(source.kind, String(id), cwd, title, rows)
+          await keep(source.kind, String(id), cwd, title, rows)
         } catch (error) { errors.push({ source: source.kind, path: file, message: error.message }) }
       }
     } catch (error) { errors.push({ source: source.kind, path: source.path, message: error.message }) }

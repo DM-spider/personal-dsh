@@ -24,12 +24,13 @@ window.__ModuleLoader__.load({
     const ANNOTATION_QUOTE_LIMIT = 600
     const ANNOTATION_BLOCK_LIMIT = 800
 
-    const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', workbuddy: 'WorkBuddy', sync: '同步会话仓库' }
+    const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', workbuddy: 'WorkBuddy' }
 
     const SCOPES = [
       { key: 'work', label: '工作' },
       { key: 'study', label: '学习' },
     ]
+    const INITIAL_SELECTION = { scope: 'work', period: 'daily', key: null }
 
     const { C, styles: BASE_STYLES, css: BASE_CSS, Section, Record, Switch, PathList, AddRow, Notice } = createPanelUI(React)
 
@@ -239,19 +240,20 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const ReportDocument = React.memo(Doc)
+
     /* ---------------------------- 面板 ---------------------------- */
 
     function Workbench() {
-      const [{ scope, period, key }, setSelection] = useState({ scope: 'work', period: 'daily', key: null })
+      const [{ scope, period, key }, setSelection] = useState(INITIAL_SELECTION)
       const [status, setStatus] = useState(null)
-      const [sharedConfig, setSharedConfig] = useState(null)
       const [busy, setBusy] = useState('')
       const [loading, setLoading] = useState(true)
       const [note, setNote] = useState(null)
       const [preview, setPreview] = useState(true)
       const [newSource, setNewSource] = useState('')
       const [newOutput, setNewOutput] = useState('')
-      const [newProject, setNewProject] = useState('')
+      const [newProjectPath, setNewProjectPath] = useState('')
       const [cronDraft, setCronDraft] = useState(null)
       const [annotations, setAnnotations] = useState([])
       const [showHistory, setShowHistory] = useState(false)
@@ -268,11 +270,13 @@ window.__ModuleLoader__.load({
       const rootRef = useRef(null)
       const railRef = useRef(null)
       const composerRef = useRef(null)
+      const projectSectionRef = useRef(null)
+      const restoreProjectPathFocus = useRef(false)
       const addButtonRef = useRef(null)
       const returnFocusRef = useRef('')
       const scrollRailRef = useRef(false)
       const alive = useRef(true)
-      const requested = useRef({ scope: 'work', period: 'daily', key: null })
+      const requested = useRef(INITIAL_SELECTION)
       const displayed = useRef(requested.current)
       const reading = useRef(false)
       const operating = useRef(false)
@@ -306,7 +310,7 @@ window.__ModuleLoader__.load({
         return () => observer.disconnect()
       }, [])
 
-      const say = useCallback((tone, text) => setNote({ tone, text }), [])
+      const say = useCallback((tone, text, area) => setNote({ tone, text, area }), [])
 
       useEffect(() => {
         if (!note || note.tone === 'err') return
@@ -314,9 +318,10 @@ window.__ModuleLoader__.load({
         return () => window.clearTimeout(timer)
       }, [note])
 
-      const load = useCallback(async (target = requested.current, navigate = false) => {
+      const load = useCallback(async (target = requested.current, navigate = false, onCommit) => {
         if (target !== requested.current) return null
         const sequence = ++loadSequence.current
+        const annotationSequence = annotationLoadSequence.current
         reading.current = true
         if (navigate) setLoading(true)
         try {
@@ -329,23 +334,36 @@ window.__ModuleLoader__.load({
             say('err', failureText(result, '读取失败'))
             return null
           }
-          const next = { ...target, key: result.key }
+          const previous = displayed.current
+          const scopeChanged = target.scope !== previous.scope
+          const changed = scopeChanged || target.period !== previous.period || result.key !== previous.key
+          const next = changed ? { ...target, key: result.key } : previous
           requested.current = next
-          const changed = next.scope !== displayed.current.scope || next.period !== displayed.current.period || next.key !== displayed.current.key
           displayed.current = next
           // 将期间选择与正文一起提交，读取期间保留原来的完整视图。
           setSelection(next)
           setStatus(result)
-          setSharedConfig(result.config)
-          if (changed) {
+          if (scopeChanged) setNewProjectPath('')
+          if (Array.isArray(result.annotations) && (changed || annotationSequence === annotationLoadSequence.current)) {
+            ++annotationLoadSequence.current
+            setAnnotations(result.annotations)
+          } else if (changed) {
+            ++annotationLoadSequence.current
             setAnnotations([])
+          }
+          if (changed) {
+            returnFocusRef.current = ''
             setShowHistory(false)
             setAnnotationDraft(null)
+            setAnnotationNote('')
             setAnnotationOpen(false)
             setAnnotationEditing(null)
             setAnnotationConfirm(null)
+            setAnnotationError(null)
+            setEditError(null)
             setSelectionPop(null)
           }
+          onCommit?.()
           return result
         } finally {
           if (alive.current && sequence === loadSequence.current) {
@@ -357,11 +375,11 @@ window.__ModuleLoader__.load({
 
       const loadAnnotations = useCallback(async () => {
         const sequence = ++annotationLoadSequence.current
-        const target = requested.current
+        const target = displayed.current
         const query = new URLSearchParams({ scope: target.scope, period: target.period })
         if (target.key) query.set('key', target.key)
         const result = await callJson(ANNOTATIONS_URL + '?' + query.toString())
-        if (!alive.current || target !== requested.current || sequence !== annotationLoadSequence.current) return
+        if (!alive.current || target !== displayed.current || sequence !== annotationLoadSequence.current) return
         setAnnotations(result && result.ok && Array.isArray(result.items) ? result.items : [])
       }, [])
 
@@ -442,7 +460,7 @@ window.__ModuleLoader__.load({
 
       // 浮层关闭后把焦点还回去：整体批注回到按钮，句级批注回到正文。
       useEffect(() => {
-        if (annotationOpen) return
+        if (annotationOpen || annotationBusy || busy || loading) return
         const kind = returnFocusRef.current
         if (!kind) return
         if (kind === 'overall') {
@@ -454,7 +472,7 @@ window.__ModuleLoader__.load({
         }
         returnFocusRef.current = ''
         focusPreview()
-      }, [annotationOpen, annotationBusy, focusPreview])
+      }, [annotationOpen, annotationBusy, busy, loading, focusPreview])
 
       const cancelEdit = useCallback(() => {
         setAnnotationEditing(null)
@@ -465,7 +483,7 @@ window.__ModuleLoader__.load({
       const saveAnnotation = useCallback(async () => {
         const draft = annotationDraft
         const note = annotationNote.trim()
-        if (!draft || !note || annotationBusy) return
+        if (!draft || !note || annotationBusy || requested.current !== displayed.current) return
         const target = requested.current
         setAnnotationBusy(true)
         setAnnotationError(null)
@@ -487,18 +505,17 @@ window.__ModuleLoader__.load({
             setAnnotationError((result && result.message) || '批注保存失败，请重试')
             return
           }
-          say(result.warning ? 'warn' : 'ok', result.warning || '批注已保存')
+          if (result.warning) say('warn', result.warning)
           scrollRailRef.current = true
-          cancelAnnotation()
           await loadAnnotations()
-          if (draft.quote) flashQuote(draft.quote)
+          if (alive.current && target === requested.current) cancelAnnotation()
         } finally {
           setAnnotationBusy(false)
         }
-      }, [annotationBusy, annotationDraft, annotationNote, cancelAnnotation, flashQuote, loadAnnotations, say, status])
+      }, [annotationBusy, annotationDraft, annotationNote, cancelAnnotation, loadAnnotations, say])
 
       const saveAnnotationEdit = useCallback(async () => {
-        if (!annotationEditing || annotationBusy) return
+        if (!annotationEditing || annotationBusy || requested.current !== displayed.current) return
         const note = annotationEditing.note.trim()
         if (!note) return
         const target = requested.current
@@ -517,7 +534,7 @@ window.__ModuleLoader__.load({
             setEditError((result && result.message) || '批注修改失败，请重试')
             return
           }
-          say(result.warning ? 'warn' : 'ok', result.warning || '批注已更新')
+          if (result.warning) say('warn', result.warning)
           setAnnotationEditing(null)
           focusPreview()
           await loadAnnotations()
@@ -527,6 +544,7 @@ window.__ModuleLoader__.load({
       }, [annotationBusy, annotationEditing, focusPreview, loadAnnotations, say])
 
       const removeAnnotation = useCallback(async (item) => {
+        if (requested.current !== displayed.current) return
         if (annotationConfirm !== item.id) {
           setAnnotationConfirm(item.id)
           return
@@ -548,18 +566,18 @@ window.__ModuleLoader__.load({
           setAnnotationConfirm(null)
           if (annotationEditing && annotationEditing.id === item.id) setAnnotationEditing(null)
           setEditError(null)
-          say(result.warning ? 'warn' : 'ok', result.warning || '批注已删除')
+          if (result.warning) say('warn', result.warning)
           await loadAnnotations()
           focusPreview()
         } finally {
           setAnnotationBusy(false)
         }
-      }, [annotationBusy, annotationConfirm, annotationEditing, loadAnnotations, say, focusPreview])
+      }, [annotationConfirm, annotationEditing, loadAnnotations, say, focusPreview])
 
       useEffect(() => {
-        if (!preview) return
+        if (!preview || !status?.hasReport || Array.isArray(status.annotations)) return
         loadAnnotations()
-      }, [preview, loadAnnotations, status && status.sha, status && status.reportId])
+      }, [preview, loadAnnotations, scope, period, key, status?.hasReport, status?.sha, status?.reportId, status?.annotations])
 
       // 新批注追加在列表末尾，保存后把批注栏滚到底，避免它出现在视口外。
       useEffect(() => {
@@ -627,7 +645,6 @@ window.__ModuleLoader__.load({
       const switchScope = useCallback((next) => {
         const current = requested.current
         if (next === current.scope) return
-        setNewProject('')
         navigate({ ...current, scope: next, key: null })
       }, [navigate])
 
@@ -645,22 +662,19 @@ window.__ModuleLoader__.load({
         ++loadSequence.current
         reading.current = false
         setBusy('generate')
-        say('info', '正在汇总记录并生成报告…')
+        setNote(null)
         try {
           const result = await callJson(GENERATE_URL, pointsTo({ scope, period, key }))
           if (!alive.current || target !== requested.current) return
           if (!result.ok) {
             const guidance = {
-              'no-project': '请先添加当前类型的项目文件夹，再生成日报。',
+              'no-project': '请先添加项目路径，再生成日报。',
               'no-daily': '本期暂无可汇总的日报，请先生成日报。',
               'no-output': '请先设置报告保存位置。',
-              'no-source': '请先添加会话来源。',
             }[result.error]
             say(guidance ? 'warn' : 'err', guidance ? (result.message || guidance) : failureText(result, '生成失败'))
             return
           }
-          const stats = (result.meta && result.meta.stats) || {}
-          say('ok', '已生成：会话 ' + (stats.sessions || 0) + ' · 报错 ' + (stats.errors || 0) + '（' + elapsed(result.meta && result.meta.durationMs) + '）')
           await load(target)
         } finally {
           operating.current = false
@@ -675,12 +689,12 @@ window.__ModuleLoader__.load({
         ++loadSequence.current
         reading.current = false
         setBusy('revise')
-        say('info', '正在按当前报告的待处理批注修改…')
+        setNote(null)
         try {
           const result = await callJson(REVISE_URL, pointsTo({ ...target, sha: status && status.sha, reportId: status && status.reportId }))
           if (!alive.current || target !== requested.current) return
           if (!result.ok) { say('err', result.message || '修改失败，原文和批注已保留'); return }
-          say(result.warning ? 'warn' : 'ok', result.warning || '已按 ' + result.used + ' 条批注修改当前报告')
+          if (result.warning) say('warn', result.warning)
           await load(target)
           await loadAnnotations()
         } finally {
@@ -690,7 +704,7 @@ window.__ModuleLoader__.load({
       }, [loading, annotationBusy, annotationOpen, annotationEditing, status, say, load, loadAnnotations])
 
       const reopenAnnotation = useCallback(async (item) => {
-        if (annotationBusy || operating.current) return
+        if (annotationBusy || operating.current || requested.current !== displayed.current) return
         const target = requested.current
         setAnnotationBusy(true)
         try {
@@ -698,11 +712,10 @@ window.__ModuleLoader__.load({
           if (!alive.current || target !== requested.current) return
           if (!result.ok) { say('err', result.message || '操作失败'); return }
           await loadAnnotations()
-          say('ok', '批注已重新标为待修改')
         } finally { if (alive.current) setAnnotationBusy(false) }
       }, [annotationBusy, loadAnnotations, say])
 
-      const patchConfig = useCallback(async (patch, message) => {
+      const patchConfig = useCallback(async (patch, area, onCommit) => {
         if (operating.current || loading) return false
         operating.current = true
         ++loadSequence.current
@@ -712,11 +725,13 @@ window.__ModuleLoader__.load({
           const result = await callJson(CONFIG_URL, pointsTo(patch))
           if (!alive.current) return false
           if (!result.ok) {
-            say('err', result.error === 'bad-cron' ? (result.message || 'cron 表达式不合法') : failureText(result, '设置失败'))
+            say('err', result.error === 'bad-cron' ? (result.message || 'cron 表达式不合法') : failureText(result, '设置失败'), area)
             return false
           }
-          const refreshed = await load()
-          if (refreshed && message) say('ok', message)
+          const refreshed = await load(requested.current, false, () => {
+            onCommit?.()
+            if (area) setNote(current => current?.area === area ? null : current)
+          })
           return Boolean(refreshed)
         } finally {
           operating.current = false
@@ -724,9 +739,9 @@ window.__ModuleLoader__.load({
         }
       }, [load, loading, say])
 
-      const config = sharedConfig || { sources: [], outputs: [], projects: [], schedule: { enabled: false, cron: '30 19 * * *' } }
+      const config = status?.config || {}
       const task = config.schedules?.[scope]?.[period] || (scope === 'work' && period === 'daily' ? config.schedule : null) || { enabled: false, cron: DEFAULT_CRONS[period] }
-      const schedule = { ...task, nextRunAt: status?.scope === scope && status?.period === period ? status.config.schedule.nextRunAt : null }
+      const schedule = { ...task, nextRunAt: config.schedule?.nextRunAt }
       const cronSelection = scope + ':' + period
       const cronInput = cronDraft?.selection === cronSelection ? cronDraft.value : schedule.cron || DEFAULT_CRONS[period]
 
@@ -735,18 +750,29 @@ window.__ModuleLoader__.load({
       }, [schedule.cron, scope, period])
       const sources = config.sources || []
       const outputs = config.outputs || []
-      const projects = config.projects || []
       const scopeLabel = scope === 'study' ? '学习' : '工作'
-      const scopedProjects = projects.filter((item) => item.scope === scope)
+      const savedProjectRoots = config.projectRoots?.[scope]
+      const projectRoots = savedProjectRoots || []
+      const hasLegacyProjects = !savedProjectRoots && config.projects?.some(item => item.scope === scope)
+      const hasProjects = projectRoots.length > 0 || hasLegacyProjects
+      const blocked = Boolean(busy) || loading
+      const preservingControls = Boolean(status) && (busy === 'config' || (loading && !busy))
+      const generateUnavailable = Boolean(annotationBusy || annotationOpen || annotationEditing || !status || (period === 'daily' && !hasProjects))
+
+      useLayoutEffect(() => {
+        if (blocked || !restoreProjectPathFocus.current) return
+        restoreProjectPathFocus.current = false
+        projectSectionRef.current?.querySelector('input')?.focus({ preventScroll: true })
+      }, [blocked])
 
       const toggleSchedule = useCallback(() => {
-        patchConfig({ schedule: { scope, period, cron: cronInput.trim().replace(/\s+/g, ' '), enabled: !schedule.enabled } }, schedule.enabled ? '已关闭定时生成' : '已开启定时生成')
+        patchConfig({ schedule: { scope, period, cron: cronInput.trim().replace(/\s+/g, ' '), enabled: !schedule.enabled } }, 'schedule')
       }, [cronInput, patchConfig, period, schedule.enabled, scope])
 
       const commitCron = useCallback(() => {
         const value = cronInput.trim().replace(/\s+/g, ' ')
         if (value === schedule.cron) return
-        patchConfig({ schedule: { scope, period, cron: value } }, '已更新定时表达式')
+        patchConfig({ schedule: { scope, period, cron: value } }, 'schedule')
       }, [cronInput, patchConfig, period, schedule.cron, scope])
 
       const addSource = useCallback(async () => {
@@ -754,22 +780,22 @@ window.__ModuleLoader__.load({
         if (!path) return
         const list = sources.map((item) => ({ kind: item.kind, path: item.path, enabled: item.enabled }))
         list.push({ path })
-        if (await patchConfig({ sources: list }, '已添加来源：' + path)) {
+        await patchConfig({ sources: list }, 'sources', () => {
           setNewSource((current) => current.trim() === path ? '' : current)
-        }
+        })
       }, [newSource, patchConfig, sources])
 
       const removeSource = useCallback((target) => {
         const list = sources
           .filter((item) => item.id !== target.id)
           .map((item) => ({ kind: item.kind, path: item.path, enabled: item.enabled }))
-        patchConfig({ sources: list }, '已移除来源')
+        patchConfig({ sources: list }, 'sources')
       }, [patchConfig, sources])
 
       const addDshSource = useCallback(() => {
         const list = sources.map((item) => ({ kind: item.kind, path: item.path, enabled: item.enabled }))
         list.push({ kind: 'dsh' })
-        patchConfig({ sources: list }, '已添加 dsh 会话来源')
+        patchConfig({ sources: list }, 'sources')
       }, [patchConfig, sources])
 
       const addOutput = useCallback(async () => {
@@ -777,48 +803,49 @@ window.__ModuleLoader__.load({
         if (!path) return
         const list = outputs.map((item) => item.path)
         list.push(path)
-        if (await patchConfig({ outputs: list }, '已添加保存位置')) {
+        await patchConfig({ outputs: list }, 'outputs', () => {
           setNewOutput((current) => current.trim() === path ? '' : current)
-        }
+        })
       }, [newOutput, outputs, patchConfig])
 
       const removeOutput = useCallback((target) => {
         const list = outputs.filter((item) => item.path !== target.path).map((item) => item.path)
-        patchConfig({ outputs: list }, '已移除保存位置')
+        patchConfig({ outputs: list }, 'outputs')
       }, [outputs, patchConfig])
 
-      const addProject = useCallback(async () => {
-        const path = newProject.trim()
+      const addProjectPath = async () => {
+        const path = newProjectPath.trim()
         if (!path) return
-        const comparable = (value) => String(value).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-        const existing = projects.find((item) => comparable(item.path) === comparable(path))
-        if (existing) {
-          const label = existing.scope === 'study' ? '学习' : '工作'
-          say('warn', existing.scope === scope ? '该文件夹已在' + label + '项目中。' : '该文件夹已属于' + label + '项目。如需更改类型，请先在' + label + '页移除，再在当前页添加。')
+        if (projectRoots.includes(path)) {
+          say('warn', '这个目录已添加。', 'projects')
           return
         }
-        const list = projects.map((item) => ({ name: item.name, path: item.path, scope: item.scope }))
-        list.push({ path, scope })
-        if (await patchConfig({ projects: list }, '已添加项目：' + path)) {
-          setNewProject((current) => current.trim() === path ? '' : current)
-        }
-      }, [newProject, patchConfig, projects, say, scope])
+        await patchConfig({ projectRoots: { [scope]: [...projectRoots, path] } }, 'projects', () => {
+          if (requested.current.scope !== scope) return
+          restoreProjectPathFocus.current = true
+          setNewProjectPath(current => current.trim() === path ? '' : current)
+        })
+      }
 
-      const removeProject = useCallback((target) => {
-        const list = projects.filter((item) => item.id !== target.id).map((item) => ({ name: item.name, path: item.path, scope: item.scope }))
-        patchConfig({ projects: list }, '已移除项目')
-      }, [patchConfig, projects])
+      const removeProjectPath = async ({ path }) => {
+        await patchConfig({ projectRoots: { [scope]: projectRoots.filter(value => value !== path) } }, 'projects', () => {
+          if (requested.current.scope === scope) restoreProjectPathFocus.current = true
+        })
+      }
 
       const meta = (status && status.meta) || null
       const stats = (meta && meta.stats) || null
       const counts = (meta && meta.counts) || null
+      const sourceErrors = meta?.sourceErrors || []
+      const unreadableCount = meta?.unreadable?.length || 0
+      const incomplete = Boolean(sourceErrors.length || unreadableCount)
       const hasReport = Boolean(status && status.hasReport)
       const pendingAnnotations = annotations.filter(item => item.status !== 'resolved')
       const historyAnnotations = annotations.filter(item => item.status === 'resolved')
       const renderAnnotation = (item) => {
         const editing = annotationEditing && annotationEditing.id === item.id
-        const disabled = Boolean(busy || annotationBusy)
-        const button = (label, action, style = S.annotationCancel, extra = {}) => h('button', { type: 'button', style, disabled, onClick: action, ...extra }, label)
+        const disabled = Boolean(busy || annotationBusy || loading)
+        const button = (label, action, style, extra = {}) => h('button', { type: 'button', style, disabled, onClick: action, ...extra }, label)
         return h('div', { key: item.id, style: S.annotationItem, className: 'pw-rep-note' },
           h('div', { style: S.annotationMeta },
             h('span', { style: { color: C.text } }, item.kind === 'overall' ? '整篇批注' : '原文批注'),
@@ -854,7 +881,6 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const blocked = Boolean(busy) || loading
       const periodLabel = (PERIODS.find((item) => item.key === period) || PERIODS[0]).label
 
       const short = (status && status.shortLabel) || { text: periodLabel, weekday: null }
@@ -862,7 +888,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: S.root, className: 'pw-panel pw-rep', ref: rootRef },
+        { style: S.root, className: 'pw-panel pw-rep', ref: rootRef, 'data-preserve-controls': preservingControls ? '1' : undefined },
         h('style', null, BASE_CSS + [
               '.pw-rep-scope{border:0;background:transparent;color:' + C.dim + ';padding:0 22px;height:28px;border-radius:7px;font:inherit;font-size:13px;cursor:pointer}',
               '.pw-rep-scope[data-on="1"]{background:' + C.base + ';color:' + C.text + ';font-weight:500;box-shadow:0 1px 4px rgba(0,0,0,.10)}',
@@ -882,13 +908,13 @@ window.__ModuleLoader__.load({
               '.pw-rep-comment-pop{position:absolute;z-index:3;height:26px;padding:0 10px;border:1px solid ' + C.border + ';border-radius:6px;background:' + C.base + ';color:' + C.text + ';font-size:12px;font-family:inherit;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.12)}',
               '.pw-rep-comment-pop:hover{border-color:' + C.borderStrong + '}',
               '.pw-rep-note-actions{display:flex;flex-wrap:wrap;gap:8px}',
-              '.pw-rep-cancel:hover{color:' + C.text + '}',
-              '.pw-rep-note-save:disabled{opacity:.45;cursor:default}',
+              '.pw-rep-project-paths .pw-path-remove:not(:disabled){opacity:1;pointer-events:auto}',
+              '.pw-rep[data-preserve-controls="1"] :is(.pw-rep-project-paths .pw-path-remove,button[data-keep-tone="1"]:disabled,.pw-path-add-row:has(input:not(:placeholder-shown)) .pw-path-add-button:disabled){opacity:1}',
+              '.pw-rep[data-preserve-controls="1"] .pw-path-row:is(:hover,:focus-within) .pw-path-remove:disabled{opacity:1}',
               '.pw-rep-rail{flex:0 0 300px;align-self:flex-start;position:sticky;top:16px;max-height:var(--pw-rail-max,calc(100vh - 32px));overflow:auto;overscroll-behavior:contain;min-width:0;border-left:1px solid ' + C.border + ';padding:0 0 12px 16px;background:' + C.base + '}',
               '@container (max-width:840px){.pw-rep-body{flex-direction:column;align-items:stretch}.pw-rep-rail{position:static;align-self:stretch;flex:0 0 auto;width:auto;max-height:none;border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
               '.pw-rep-ghost{border:1px solid ' + C.borderStrong + ';background:' + C.base + ';color:' + C.text + ';border-radius:8px;height:32px;padding:0 14px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap}',
               '.pw-rep-ghost:hover{background:' + C.layer1 + '}',
-              '.pw-rep-alert-close:hover{color:' + C.text + '}',
               '@container (max-width:600px){.pw-rep-back{order:2;margin-right:0!important;margin-left:8px}}',
               '.pw-rep-annotations textarea:focus{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         ].join('\n')),
@@ -898,7 +924,7 @@ window.__ModuleLoader__.load({
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
               h('h1', { style: S.title }, '报告'),
-              h('button', { type: 'button', style: S.primary, disabled: blocked || annotationBusy || annotationOpen || Boolean(annotationEditing) || !status || (period === 'daily' && !scopedProjects.length), onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
+              h('button', { type: 'button', style: S.primary, disabled: blocked || generateUnavailable, 'data-keep-tone': generateUnavailable ? undefined : '1', onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
           ),
           h('div', { style: S.toolbar, className: 'pw-report-toolbar', 'aria-busy': loading },
             h('div', { style: S.filters },
@@ -920,9 +946,9 @@ window.__ModuleLoader__.load({
             ),
           ),
 
-          loading ? h('div', { role: 'status', style: { ...S.metaLine, marginBottom: 12 } }, status ? '正在读取所选报告，当前仍显示上一份内容…' : '正在读取报告…') : null,
-          h('div', { style: S.content, className: 'pw-report-content' },
-            note && note.tone === 'err'
+          h('div', { role: 'status', style: S.screenReaderStatus }, loading && status ? '正在切换报告' : ''),
+          h('div', { style: S.content, className: 'pw-report-content', 'aria-busy': loading },
+            note && !note.area && note.tone === 'err'
               ? h('div', { style: S.alert, className: 'pw-rep-alert' },
                   h('span', { role: 'alert', style: S.alertText }, note.text),
                   h('button', { type: 'button', className: 'pw-rep-alert-close', style: S.alertClose, 'aria-label': '关闭提示', onClick: () => setNote(null) }, '×'))
@@ -931,14 +957,15 @@ window.__ModuleLoader__.load({
             h(Record, {
               title: scopeLabel + periodLabel,
               time: hasReport ? when(status.drafts?.[0]?.at) : null,
-              status: hasReport ? (meta?.sourceErrors?.length || stats?.errors ? '数据不完整' : '已生成') : null,
-              tone: meta?.sourceErrors?.length || stats?.errors ? 'warn' : null,
+              status: hasReport ? (incomplete ? '数据不完整' : '已生成') : null,
+              tone: incomplete ? 'warn' : null,
               empty: status ? '本期尚未生成' : '读取中…',
               action: hasReport
                 ? h('button', { type: 'button', className: 'pw-rep-ghost', 'aria-expanded': preview, 'aria-controls': preview ? 'report-preview' : undefined, onClick: () => setPreview(!preview) }, preview ? '收起' : '预览')
                 : null,
               stats: hasReport ? [
-                stats ? { label: '会话', value: stats.sessions || 0 } : null,
+                period !== 'daily' && meta?.dailies ? { label: '日报', value: meta.dailies.used.length + ' 天' } : null,
+                stats ? { label: period === 'daily' ? '会话' : '会话累计', value: stats.sessions || 0 } : null,
                 stats?.errors ? { label: '报错', value: stats.errors, tone: 'err' } : null,
                 ...['dsh', 'codex', 'claude', 'workbuddy']
                   .filter(name => counts?.[name])
@@ -946,8 +973,11 @@ window.__ModuleLoader__.load({
                 meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
               ] : [],
               body: [
-                meta?.sourceErrors?.length ? h('div', { role: 'alert', style: S.issues },
-                  '数据可能不完整：', meta.sourceErrors.map(item => item.message || item.error || '来源读取失败').join('；')) : null,
+                incomplete ? h('div', { role: 'alert', style: S.issues },
+                  '数据可能不完整：', [
+                    ...sourceErrors.map(item => item.message || item.error || '来源读取失败'),
+                    unreadableCount ? '有 ' + unreadableCount + ' 条会话或档案读取失败' : null,
+                  ].filter(Boolean).join('；')) : null,
                 hasReport
                   ? h(
                       'div',
@@ -967,8 +997,8 @@ window.__ModuleLoader__.load({
                           onMouseUp: captureSelection,
                           onKeyUp: captureSelection,
                           onScroll: () => setSelectionPop(null),
-                        }, h(Doc, { text: status.text })),
-                        selectionPop && annotationDraft && !annotationOpen
+                        }, h(ReportDocument, { text: status.text })),
+                        selectionPop && annotationDraft && !annotationOpen && !loading
                           ? h('button', {
                               type: 'button',
                               className: 'pw-rep-comment-pop',
@@ -1017,7 +1047,7 @@ window.__ModuleLoader__.load({
                               h('div', { style: S.annotationShortcut }, 'Enter 保存 · Shift+Enter 换行'),
                               h('div', { style: S.annotationActions },
                                 h('button', { type: 'button', style: S.annotationCancel, className: 'pw-rep-cancel', onClick: cancelAnnotation }, '取消'),
-                                h('button', { type: 'button', style: S.annotationSave, className: 'pw-rep-note-save', disabled: annotationBusy || !annotationNote.trim(), onClick: saveAnnotation }, annotationBusy ? '保存中…' : '保存'),
+                                h('button', { type: 'button', style: S.annotationSave, className: 'pw-rep-note-save', disabled: loading || annotationBusy || !annotationNote.trim(), onClick: saveAnnotation }, annotationBusy ? '保存中…' : '保存'),
                               ),
                             )
                           : null,
@@ -1048,26 +1078,20 @@ window.__ModuleLoader__.load({
 
             h(Section, {
               title: scopeLabel + '项目',
-              body: h(
-                'div',
-                null,
+              desc: '填写纳入当前日报的本机项目目录或同步库内的项目目录。',
+              body: h('div', { className: 'pw-rep-project-paths', ref: projectSectionRef },
                 h(PathList, {
-                  busy: blocked,
-                  rows: scopedProjects.map((item) => ({
-                    key: item.id,
-                    path: item.path,
-                    readable: item.readable,
-                    onRemove: () => removeProject(item),
-                  })),
-                  empty: !status ? '正在读取项目' : '添加文件夹后即可生成' + scopeLabel + '日报',
+                  rows: projectRoots.map(path => ({ path, readable: !config.unreadableProjectPaths?.includes(path) })),
+                  empty: !status ? '正在读取路径' : hasLegacyProjects
+                    ? '当前沿用已有项目配置，添加路径后会自动归类。'
+                    : '尚未添加路径',
+                  onRemove: removeProjectPath, busy: blocked,
                 }),
                 h(AddRow, {
-                  value: newProject,
-                  placeholder: 'D:\\WorkingSet\\某个项目',
-                  busy: blocked || !status,
-                  onChange: setNewProject,
-                  onAdd: addProject,
+                  value: newProjectPath, onChange: setNewProjectPath,
+                  onAdd: addProjectPath, placeholder: '填写项目目录路径', busy: blocked || !status,
                 }),
+                note?.area === 'projects' ? h(Notice, { note }) : null,
               ),
             }),
 
@@ -1076,6 +1100,7 @@ window.__ModuleLoader__.load({
               meta: schedule.enabled && schedule.nextRunAt
                 ? '下次运行：' + when(schedule.nextRunAt)
                 : null,
+              body: note?.area === 'schedule' ? h(Notice, { note }) : null,
               tools: [
                 h('input', {
                   key: 'cron',
@@ -1102,22 +1127,24 @@ window.__ModuleLoader__.load({
               h('summary', { style: S.settingsSummary }, '来源与存储设置'),
               h(Section, {
                 title: '会话来源',
+                desc: '添加本机会话目录或 Git 同步库。',
                 body: h(
                   'div',
                   null,
                   h(PathList, {
                     busy: blocked,
-                  rows: sources.map((item) => ({
+                    rows: sources.map((item) => ({
                       key: item.id,
                       path: item.builtin ? 'dsh 会话记录' : item.path,
                       readable: item.readable,
+                      inactive: item.enabled === false,
                       onRemove: () => removeSource(item),
                     })),
                     empty: '尚未添加会话来源',
                   }),
                   h(AddRow, {
                     value: newSource,
-                    placeholder: 'Agent 会话目录或独立 Git 会话仓库目录',
+                    placeholder: '填写会话目录或同步库路径',
                     busy: blocked,
                     onChange: setNewSource,
                     onAdd: addSource,
@@ -1129,6 +1156,7 @@ window.__ModuleLoader__.load({
                         { style: { marginTop: 8 } },
                         h('button', { type: 'button', className: 'pw-rep-link', disabled: blocked, onClick: addDshSource }, '添加 dsh 会话来源'),
                       ),
+                  note?.area === 'sources' ? h(Notice, { note }) : null,
                 ),
               }),
 
@@ -1150,16 +1178,17 @@ window.__ModuleLoader__.load({
                   }),
                   h(AddRow, {
                     value: newOutput,
-                    placeholder: 'E:\\备份\\报告',
+                    placeholder: '输入报告输出文件夹绝对路径',
                     busy: blocked,
                     onChange: setNewOutput,
                     onAdd: addOutput,
                   }),
+                  note?.area === 'outputs' ? h(Notice, { note }) : null,
                 ),
               }),
             ),
           ),
-          note && note.tone !== 'err' ? h(Notice, { note }) : null,
+          note && !note.area && note.tone !== 'err' ? h(Notice, { note }) : null,
         ),
       )
     }
@@ -1167,6 +1196,7 @@ window.__ModuleLoader__.load({
     const S = {
       ...BASE_STYLES,
       content: { display: 'block' },
+      screenReaderStatus: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' },
       scopeTabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 8, background: C.layer2 },
       toolbar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '0 0 20px' },
       filters: { display: 'inline-flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', minWidth: 0 },
@@ -1330,6 +1360,7 @@ window.__ModuleLoader__.load({
         return h('div', { style: S.list, className: 'pw-path-list' }, rows.map(row => h('div', { key: row.key || row.path, style: S.pathRow, className: 'pw-path-row' },
           h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
             h('span', { style: S.fieldPath }, row.path),
+            row.inactive ? h('span', { style: { fontSize: 12, color: C.dim, flex: '0 0 auto' } }, '未启用') :
             row.readable === false ? h('span', { style: { fontSize: 12, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null),
           row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + row.path, disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
       }

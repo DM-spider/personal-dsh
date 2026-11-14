@@ -97,6 +97,7 @@ window.__ModuleLoader__.load({
     const ARC_RULES = [
       '.pw-arc-ghost:hover,.pw-arc-menu-item:hover{background:' + C.layer1 + '}',
       '.pw-arc-add:hover{border-color:' + C.brand + ';color:' + C.brand + '}',
+      '.pw-arc[data-saving-paths="1"] .pw-path-add-row:has(input:not(:placeholder-shown)) .pw-path-add-button:disabled,.pw-arc[data-saving-paths="1"] .pw-path-row:is(:hover,:focus-within) .pw-path-remove:disabled{opacity:1}',
       '@container (max-width:520px){.pw-arc .pw-sync-field{grid-template-columns:minmax(0,1fr)!important;row-gap:6px!important}.pw-arc .pw-sync-form{gap:16px!important}}',
     ].join('\n')
 
@@ -144,15 +145,9 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('mousedown', onDown, true)
       }, [menuKey])
 
-      useEffect(() => {
-        if (note?.tone !== 'ok') return
-        const timer = window.setTimeout(() => setNote(current => current === note ? null : current), 4000)
-        return () => window.clearTimeout(timer)
-      }, [note])
-
       const run = useCallback(async () => {
         setBusy('run')
-        setNote({ tone: 'info', text: '正在扫描来源文件夹并归档…' })
+        setNote(null)
         const result = await callJson(RUN_URL, pointsTo({ trigger: 'manual' }))
         if (!result.ok) {
           const friendly = result.error === 'busy'
@@ -163,15 +158,6 @@ window.__ModuleLoader__.load({
           setBusy('')
           return
         }
-        const stats = (result.run && result.run.stats) || {}
-        const parts = [
-          '新增 ' + (stats.added || 0),
-          '更新 ' + (stats.updated || 0),
-          '重复 ' + (stats.duplicates || 0),
-          stats.mirrored ? '同步副本 ' + stats.mirrored : null,
-          '失败 ' + (stats.failed || 0),
-        ].filter(Boolean)
-        setNote({ tone: stats.failed ? 'warn' : 'ok', text: '归档结束：' + parts.join(' · ') })
         await load()
         setBusy('')
       }, [load])
@@ -186,7 +172,7 @@ window.__ModuleLoader__.load({
           setBusy('')
           return
         }
-        setNote({ tone: 'ok', text: next ? '已开启定时归档' : '已关闭定时归档' })
+        setNote(null)
         await load()
         setBusy('')
       }, [status, load, cronInput])
@@ -201,11 +187,12 @@ window.__ModuleLoader__.load({
           setBusy('')
           return
         }
+        setNote(null)
         await load()
         setBusy('')
       }, [cronInput, load, status])
 
-      const saveConfig = useCallback(async (patch) => {
+      const saveConfig = useCallback(async (patch, onCommit) => {
         setBusy('config')
         const result = await callJson(CONFIG_URL, pointsTo(patch))
         setBusy('')
@@ -215,7 +202,8 @@ window.__ModuleLoader__.load({
         }
         ++loadSequence.current
         setStatus(result)
-        setNote({ tone: 'ok', text: '文件夹设置已保存' })
+        onCommit?.()
+        setNote(null)
         return true
       }, [])
 
@@ -228,7 +216,7 @@ window.__ModuleLoader__.load({
           setBusy('')
           return
         }
-        setNote({ tone: 'ok', text: '已归入「' + result.project + '」' })
+        setNote(null)
         await load()
         setBusy('')
         requestAnimationFrame(() => {
@@ -262,7 +250,7 @@ window.__ModuleLoader__.load({
           setBusy('')
           return null
         }
-        setNote({ tone: 'ok', text: '已新建「' + result.project.name + '」' })
+        setNote(null)
         await load()
         setBusy('')
         return result.project
@@ -287,8 +275,7 @@ window.__ModuleLoader__.load({
       const addRoot = useCallback(async () => {
         const value = newRoot.trim()
         if (!value) return
-        const ok = await saveConfig({ roots: [...roots.map((item) => item.path), value] })
-        if (ok) setNewRoot('')
+        await saveConfig({ roots: [...roots.map((item) => item.path), value] }, () => setNewRoot(''))
       }, [newRoot, roots, saveConfig])
 
       const removeRoot = useCallback(async (row) => {
@@ -301,8 +288,7 @@ window.__ModuleLoader__.load({
         if (!value) return
         const payload = sources.map((item) => ({ path: item.path, exclude: item.exclude }))
         payload.push({ path: value })
-        const ok = await saveConfig({ sources: payload })
-        if (ok) setNewSource('')
+        await saveConfig({ sources: payload }, () => setNewSource(''))
       }, [newSource, sources, saveConfig])
 
       const removeSource = useCallback(async (row) => {
@@ -324,7 +310,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: S.root, className: 'pw-panel pw-arc' },
+        { style: S.root, className: 'pw-panel pw-arc', 'data-saving-paths': busy === 'config' ? '1' : undefined },
         h('style', null, BASE_CSS + ARC_RULES),
         h(
           'div',
@@ -569,7 +555,7 @@ window.__ModuleLoader__.load({
                 }),
                 h(AddRow, {
                   value: newSource,
-                  placeholder: 'D:\\某个文件夹',
+                  placeholder: '输入来源文件夹绝对路径',
                   busy: Boolean(busy),
                   onChange: setNewSource,
                   onAdd: addSource,
@@ -594,7 +580,7 @@ window.__ModuleLoader__.load({
                 }),
                 h(AddRow, {
                   value: newRoot,
-                  placeholder: 'E:\\备份\\文档库',
+                  placeholder: '输入输出文件夹绝对路径',
                   busy: Boolean(busy),
                   onChange: setNewRoot,
                   onAdd: addRoot,
@@ -664,13 +650,8 @@ window.__ModuleLoader__.load({
         const timer = window.setInterval(refresh, 20_000)
         return () => { alive.current = false; window.clearInterval(timer) }
       }, [refresh])
-      useEffect(() => {
-        if (note?.tone !== 'ok') return
-        const timer = window.setTimeout(() => setNote(current => current === note ? null : current), 4000)
-        return () => window.clearTimeout(timer)
-      }, [note])
       const blocked = Boolean(busy || state?.busy)
-      const save = async patch => {
+      const save = async (patch, onCommit) => {
         if (writing.current || running.current || state?.busy) return false
         writing.current = true
         revision.current++
@@ -680,6 +661,7 @@ window.__ModuleLoader__.load({
           if (!alive.current) return false
           if (!result.ok) { setNote({ tone: 'err', text: result.message || result.error || '配置保存失败' }); return false }
           setState(current => ({ ...current, config: result.config }))
+          onCommit?.()
           if ('cron' in patch) setCronDraft(null)
           if ('windowDays' in patch) setWindowDraft(null)
           setNote(null)
@@ -697,10 +679,10 @@ window.__ModuleLoader__.load({
         if (running.current || writing.current || state?.busy) return
         running.current = true
         setBusy('run')
-        setNote({ tone: 'info', text: '正在同步会话…' })
+        setNote(null)
         try {
           const result = await callJson('/session-sync/run', pointsTo())
-          setNote({ tone: result.ok ? 'ok' : 'warn', text: result.message || (result.ok ? '同步完成' : result.error || '部分来源读取失败，请查看执行结果') })
+          if (!result.ok && !result.endedAt) setNote({ tone: 'warn', text: result.message || result.error || '同步失败' })
           await refresh()
         } finally { running.current = false; setBusy('') }
       }
@@ -709,19 +691,19 @@ window.__ModuleLoader__.load({
         if (!path) return
         const key = value => String(value).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
         if (state.config.sources.some(source => key(source.path) === key(path))) { setNote({ tone: 'warn', text: '这个目录已经添加过了' }); return }
-        if (await save({ sources: [...state.config.sources, { path, enabled: true }] })) setNewPath('')
+        await save({ sources: [...state.config.sources, { path, enabled: true }] }, () => setNewPath(''))
       }
       const addRepository = async () => {
         const path = newRepository.trim()
-        if (path && await save({ repository: path })) setNewRepository('')
+        if (path) await save({ repository: path }, () => setNewRepository(''))
       }
       if (!state) return h('div', { style: S.root, className: 'pw-panel pw-arc' },
         h('style', null, BASE_CSS + ARC_RULES),
         h('div', { style: S.shell, className: 'pw-panel-shell' },
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
-              h('div', null, h('h1', { style: S.title }, '会话'), h('div', { style: S.subtitle }, '正在读取同步设置…')),
-              h('button', { type: 'button', style: { ...S.primary, opacity: 0.5 }, disabled: true }, '同步中…'))),
+              h('h1', { style: S.title }, '会话'),
+              h('button', { type: 'button', style: S.primary, disabled: true }, '同步'))),
           h(Notice, { note }),
           h(Record, { title: '最近同步', empty: '正在读取…', stats: [], body: [] }),
           h(Section, { title: '同步设置', body: h('div', { style: S.empty }, '正在读取…') })))
@@ -733,7 +715,7 @@ window.__ModuleLoader__.load({
         const value = cron.trim().replace(/\s+/g, ' ')
         if (value !== config.cron) save({ cron: value })
       }
-      return h('div', { style: S.root, className: 'pw-panel pw-arc' },
+      return h('div', { style: S.root, className: 'pw-panel pw-arc', 'data-saving-paths': busy === 'config' ? '1' : undefined },
         h('style', null, BASE_CSS + ARC_RULES),
         h('div', { style: S.shell, className: 'pw-panel-shell' },
           h('header', { style: S.header },
@@ -755,9 +737,10 @@ window.__ModuleLoader__.load({
             ] : [],
             body: [
               state.repositoryError ? h('div', { style: S.issues, role: 'alert' }, state.repositoryError) : null,
+              state.deviceErrors?.length ? h('div', { style: S.issues, role: 'alert' }, '设备状态读取失败：' + state.deviceErrors[0].message) : null,
               last && !last.ok ? h('div', { style: S.issues, role: 'alert' }, last.message || '部分来源读取失败，请检查下方设置') : null,
               last?.errors?.length ? h('div', { style: S.issues }, last.errors.map(error => [labels[error.source] || error.source, error.message].filter(Boolean).join('：')).join('；')) : null,
-              last?.warnings?.length ? h('div', { style: { ...S.issues, color: C.dim } }, '另有 ' + last.warnings.length + ' 个会话不在项目根目录内，已跳过') : null,
+              last?.warnings?.length ? h('div', { style: { ...S.issues, color: C.dim } }, '另有 ' + last.warnings.length + ' 个会话缺少有效工作目录或不在采集目录内，已跳过') : null,
             ],
           }),
           h(Section, {
@@ -800,7 +783,9 @@ window.__ModuleLoader__.load({
                     ? h(PathList, { rows: [{ path: config.repository }], busy: blocked, onRemove: () => save({ repository: '', enabled: false }) })
                     : h(AddRow, { value: newRepository, placeholder: '填写会话仓库目录', busy: blocked, onChange: setNewRepository, onAdd: addRepository })))),
             config.role === 'uploader' ? h('div', { className: 'pw-sync-sources', 'aria-labelledby': 'sync-sources-title', style: { marginTop: 28, paddingTop: 20, borderTop: '1px solid ' + C.border, maxWidth: 880 } },
-                h('h3', { id: 'sync-sources-title', style: { ...S.sectionTitle, marginBottom: 12 } }, '会话来源'),
+                h('h3', { id: 'sync-sources-title', style: S.sectionTitle }, '会话来源'),
+                h('p', { style: S.subtitle }, '上传时按会话的实际项目文件夹归档。'),
+                config.categories?.length === 0 ? h('p', { style: S.subtitle }, '此前设定的采集目录列表为空，当前不会上传会话。') : null,
                 h('div', { style: S.list, className: 'pw-path-list' }, config.sources.map((source, index) => h('div', { key: source.kind + ':' + source.path, style: S.pathRow, className: 'pw-path-row pw-source-row' },
                   h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
                     h('span', { style: S.fieldPath }, source.kind === 'dsh' ? 'DSH 会话记录' : source.path)),
@@ -925,6 +910,7 @@ window.__ModuleLoader__.load({
         return h('div', { style: S.list, className: 'pw-path-list' }, rows.map(row => h('div', { key: row.key || row.path, style: S.pathRow, className: 'pw-path-row' },
           h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
             h('span', { style: S.fieldPath }, row.path),
+            row.inactive ? h('span', { style: { fontSize: 12, color: C.dim, flex: '0 0 auto' } }, '未启用') :
             row.readable === false ? h('span', { style: { fontSize: 12, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null),
           row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + row.path, disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
       }

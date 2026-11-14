@@ -46,21 +46,26 @@ async function main() {
   const versionFile = join(data, '.data-version')
   record('数据版本文件', existsSync(versionFile), existsSync(versionFile) ? (await readFile(versionFile, 'utf8')).trim() : '缺失')
 
-  // 归档索引 + 副本存在性（索引跟着归档根走，路径存相对值）
-  const archiveRoot = resolve(argOf('--archive', 'D:\\WorkingSet\\深水工作\\文档库'))
-  const index = await readJson(join(archiveRoot, '.archive', 'index.json'))
-  if (index) {
-    const entries = Object.values(index.docs || {})
-    record('归档索引', true, entries.length + ' 个文档 · ' + archiveRoot)
-    let missing = 0
-    for (const entry of entries.slice(0, 200)) {
-      if (!entry || !entry.relPath) continue
-      if (entry.status === 'superseded') continue
-      if (!existsSync(join(archiveRoot, entry.relPath))) missing += 1
-    }
-    record('归档副本存在性', missing === 0, missing === 0 ? '抽样通过' : missing + ' 个副本丢失')
+  // 归档索引 + 副本存在性（索引跟着归档根走，路径存相对值）；归档根由 --archive 显式给出。
+  const archiveArg = argOf('--archive', '')
+  const archiveRoot = archiveArg ? resolve(archiveArg) : ''
+  if (!archiveRoot) {
+    record('归档索引', true, '未指定 --archive，跳过')
   } else {
-    record('归档索引', !existsSync(join(archiveRoot, '.archive')), existsSync(join(archiveRoot, '.archive')) ? '存在但解析失败' : '尚未使用')
+    const index = await readJson(join(archiveRoot, '.archive', 'index.json'))
+    if (index) {
+      const entries = Object.values(index.docs || {})
+      record('归档索引', true, entries.length + ' 个文档 · ' + archiveRoot)
+      let missing = 0
+      for (const entry of entries.slice(0, 200)) {
+        if (!entry || !entry.relPath) continue
+        if (entry.status === 'superseded') continue
+        if (!existsSync(join(archiveRoot, entry.relPath))) missing += 1
+      }
+      record('归档副本存在性', missing === 0, missing === 0 ? '抽样通过' : missing + ' 个副本丢失')
+    } else {
+      record('归档索引', !existsSync(join(archiveRoot, '.archive')), existsSync(join(archiveRoot, '.archive')) ? '存在但解析失败' : '尚未使用')
+    }
   }
 
   // 自进化状态
@@ -75,11 +80,15 @@ async function main() {
   const backups = existsSync(join(data, 'evolution', 'backups')) ? (await readdir(join(data, 'evolution', 'backups'))).filter((name) => /^\d{8}-\d{6}$/.test(name)) : []
   record('profile 备份', backups.length > 0, backups.length + ' 份' + (backups.length > 0 ? '，最近 ' + backups.sort().pop() : ''))
 
-  // 报告（今天）：新版存在 reports/<周期>/<key> 下，旧库里可能还留着 daily-report。
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
-  const reportFile = join(data, 'reports', 'daily', day, 'meta.json')
-  const legacyFile = join(data, 'daily-report', day, 'meta.json')
-  const hasReport = existsSync(reportFile) || existsSync(legacyFile)
+  const dailyDirs = [
+    ...['work', 'study'].map(scope => join(data, 'reports', scope, 'daily', day)),
+    join(data, 'reports', 'daily', day),
+    join(data, 'daily-report', day),
+  ]
+  const hasReport = (await Promise.all(dailyDirs.map(async dir =>
+    (await readdir(dir, { withFileTypes: true }).catch(() => [])).some(entry => entry.isFile() && entry.name.endsWith('.md'))
+  ))).some(Boolean)
   record('今日日报', true, hasReport ? '存在' : '尚未生成')
 
   // 目录可读

@@ -2,4 +2,4 @@
     - id: evolution
       name: '@local/plugin-evolution'
       config:
-        dataRoot: 'D:\WorkingSet\PersonalDeepSeekHarness\.data'
+        dataRoot: '/Users/jerrywork/Developer/PersonalDeepSeekHarness/.data'
