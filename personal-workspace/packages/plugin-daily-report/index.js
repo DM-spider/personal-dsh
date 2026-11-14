@@ -365,6 +365,7 @@ function defaultConfig(rt) {
     version: 9,
     sources: defaultSources(),
     outputs: [resolve(rt.root)],
+    reportAuthor: '',
     projects: [],
     projectRoots: {},
     schedule: { enabled: false, cron: DEFAULT_CRONS.daily },
@@ -398,6 +399,7 @@ async function loadConfig(rt) {
   const cfg = {
     sources,
     outputs: normalizeOutputs(raw.outputs, rt.root),
+    reportAuthor: typeof raw.reportAuthor === 'string' ? raw.reportAuthor.trim() : '',
     maxSessions: rt.maxSessions,
     projects: Number(raw.version) >= 8 ? normalizeProjects(raw.projects || []) : migrateProjects(raw),
     projectRoots,
@@ -934,7 +936,7 @@ async function collectSessions(ctx, cfg, range, scope) {
 
 function renderDaily(period, key, sessions, meta, scope = 'work') {
   const range = periodRange(period, key)
-  const lines = [headerOf(scope, period, key, range, meta, '模型不可用，按会话记录整理；以下结论保留原记录表述。')]
+  const lines = [headerOf(scope, period, key, range, meta)]
   const groups = new Map()
   for (const session of sessions) {
     const key = session.projectKey || session.project || session.title || session.id
@@ -985,16 +987,32 @@ async function listDrafts(dir) {
   return drafts
 }
 
-async function pickDraftName(dir) {
+function reportDraftName(cfg, period, key) {
+  if (period === 'daily') return key + '_日报.md'
+  if (period === 'monthly') return key + '_月报.md'
+  if (period !== 'weekly') return 'draft.md'
+  const range = periodRange(period, key)
+  const start = dayOf(range.start)
+  const end = dayOf(range.end - 1)
+  const author = String(cfg.reportAuthor || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 80)
+  return start + '_' + end + '_周报' + (author ? '_' + author : '') + '.md'
+}
+
+async function pickDraftName(dir, preferred = 'draft.md') {
   const existing = (await readdir(dir).catch(() => []))
-  if (!existing.includes('draft.md')) return 'draft.md'
-  const previous = await readDraftMeta(dir, 'draft.md')
-  const current = await readFile(join(dir, 'draft.md'), 'utf8').catch(() => null)
+  const pointer = await loadJson(join(dir, 'current.json'), null)
+  const stem = preferred.slice(0, -3)
+  const pointed = typeof pointer?.current === 'string' ? pointer.current : ''
+  const sameFamily = pointed === preferred || (pointed.startsWith(stem + '-') && /^\d+\.md$/.test(pointed.slice(stem.length + 1)))
+  const candidate = pointer?.kind === 'draft' && sameFamily ? pointed : preferred
+  const previous = await readDraftMeta(dir, candidate, pointer)
+  const current = existing.includes(candidate) ? await readFile(join(dir, candidate), 'utf8').catch(() => null) : null
   const untouched = previous?.draftSha256 && current !== null && sha256(current) === previous.draftSha256
-  if (untouched) return 'draft.md'
+  if (untouched) return candidate
+  if (!existing.includes(preferred)) return preferred
   let index = 1
-  while (existing.includes(`draft-${index}.md`)) index += 1
-  return `draft-${index}.md`
+  while (existing.includes(`${stem}-${index}.md`)) index += 1
+  return `${stem}-${index}.md`
 }
 
 async function readDraftMeta(dir, name, pointer) {
@@ -1038,7 +1056,7 @@ async function writeReportUnlocked(cfg, scope, period, key, text, meta) {
   const metadata = { ...meta, draftSha256: sha256(text) }
   for (const root of cfg.outputs) {
     const dir = reportDir(root, scope, period, key)
-    const name = await pickDraftName(dir)
+    const name = await pickDraftName(dir, reportDraftName(cfg, period, key))
     await writeCurrentReport(dir, text, metadata, { current: name, reportId, kind: 'draft' })
     if (!primaryName) primaryName = name
   }
@@ -1842,7 +1860,7 @@ function aggregateDailies(dailies) {
   return { stats, counts }
 }
 
-function headerOf(scope, period, key, range, meta, detail) {
+function headerOf(scope, period, key, range, meta) {
   const kind = scope === 'study' ? '学习' : '工作'
   const title = period === 'daily'
     ? shortLabelOf('daily', key, range).text + ' ' + weekdayOf(range.start) + ' ' + kind + '日报'
@@ -1850,26 +1868,21 @@ function headerOf(scope, period, key, range, meta, detail) {
   const issues = meta.sourceErrors || []
   const warnings = issues.map(item => clip(item.message, 180))
   if (meta.unreadable?.length) warnings.push('有 ' + meta.unreadable.length + ' 条会话或档案读取失败')
+  const missing = meta.dailies?.missing || []
+  if (missing.length) warnings.push('缺 ' + (missing.length <= 6 ? missing.map(day => day.slice(5)).join('、') + ' 日的日报' : missing.length + ' 天日报'))
   const warning = warnings.length ? '> 数据可能不完整：' + warnings.join('；') : ''
-  return [`# ${title}`, '', `> ${detail}`, ...(warning ? [warning] : []), '', ''].join('\n')
+  return warning ? `# ${title}\n\n${warning}\n\n` : `# ${title}\n\n`
 }
 
 function emptyDailySections() {
   return '本期没有可整理的项目记录。\n'
 }
 
-async function composeDaily(rt, scope, key, range, sessions, meta, projectNames = Object.keys(meta.projects || {})) {
-  const counts = meta.counts || {}
-  const parts = ['dsh', 'codex', 'claude', 'workbuddy'].filter((name) => counts[name]).map((name) => SOURCE_LABEL[name] + ' ' + counts[name] + ' 个会话')
-  const stats = meta.stats || {}
-  const projectText = projectNames.length > 0
-    ? '（项目：' + [...new Set(projectNames)].join('、') + '）'
-    : ''
-  const coverage = '依据 ' + (parts.join('、') || '无来源') + projectText + '，' + (stats.turns || 0) + ' 轮 / ' + (stats.toolCalls || 0) + ' 次工具调用'
+async function composeDaily(rt, scope, key, range, sessions, meta) {
   if (sessions.length === 0) {
     // 项目内没会话就不必花一次模型调用，直接写一份"今天没有"的稿子。
     meta.model = { skipped: true, reason: 'no-session' }
-    return headerOf(scope, 'daily', key, range, meta, coverage) + emptyDailySections() + '\n'
+    return headerOf(scope, 'daily', key, range, meta) + emptyDailySections() + '\n'
   }
   const digest = buildDailyDigest(sessions, range, meta)
   const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + REPORT_WRITING_RULES + REPORT_OUTLINE_RULES
@@ -1877,7 +1890,7 @@ async function composeDaily(rt, scope, key, range, sessions, meta, projectNames 
   try {
     const out = await callModelWithRetry(rt, system, digest, 3200)
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
-    return headerOf(scope, 'daily', key, range, meta, coverage + '；由 ' + out.model + ' 整理') + formatReportBody(cleanModelText(out.text), scope, 'daily') + '\n'
+    return headerOf(scope, 'daily', key, range, meta) + formatReportBody(cleanModelText(out.text), scope, 'daily') + '\n'
   } catch (error) {
     meta.model = { fallback: true, error: String((error && error.message) || error).slice(0, 160) }
     return renderDaily('daily', key, sessions, meta, scope)
@@ -1896,12 +1909,6 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
   if (incompleteDays.length) {
     meta.sourceErrors = [{ source: 'daily', message: '以下日报有会话读取错误：' + incompleteDays.map(day => day.slice(5)).join('、') }]
   }
-  const missingText = missing.length === 0
-    ? ''
-    : missing.length <= 6
-      ? '（缺 ' + missing.map((day) => day.slice(5)).join('、') + '）'
-      : '（缺 ' + missing.length + ' 天）'
-  const covered = '依据 ' + items.length + ' 天日报' + missingText
   const cap = period === 'weekly' ? 1800 : 700
   const input = buildSpanInput(period, range, items, missing, cap)
   const system = (scope === 'study'
@@ -1912,7 +1919,7 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
   try {
     const out = await callModelWithRetry(rt, system, input, period === 'weekly' ? 4800 : 5600)
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
-    return { text: headerOf(scope, period, key, range, meta, covered + '；由 ' + out.model + ' 汇总') + formatReportBody(cleanModelText(out.text), scope, period) + '\n' }
+    return { text: headerOf(scope, period, key, range, meta) + formatReportBody(cleanModelText(out.text), scope, period) + '\n' }
   } catch (error) {
     const message = String((error && error.message) || error)
     const finish = error && error.finish ? ' finish=' + JSON.stringify(error.finish).slice(0, 160) : ''
@@ -1931,7 +1938,7 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
         }
       }
     }
-    const lines = [headerOf(scope, period, key, range, meta, covered + '；模型不可用，按日报项目记录整理'), '## ' + first, '']
+    const lines = [headerOf(scope, period, key, range, meta), '## ' + first, '']
     for (const [name, details] of groups) {
       lines.push('### ' + name + '：本期记录', '')
       ;[...details].slice(0, 8).forEach((detail, index) => lines.push((index + 1) + '. ' + detail))
@@ -1989,8 +1996,7 @@ async function generate(rt, cfg, scope, period, key, trigger) {
 
   let text
   if (period === 'daily') {
-    const projectNames = roots ? Object.keys(meta.projects || {}) : cfg.projects.filter(item => item.scope === scope).map(item => item.name)
-    text = await composeDaily(rt, scope, key, range, sessions, meta, projectNames)
+    text = await composeDaily(rt, scope, key, range, sessions, meta)
   } else {
     const composed = await composeSpan(rt, cfg, scope, period, key, range, meta)
     if (composed.error) {
@@ -2072,12 +2078,13 @@ async function tick(rt) {
         const drafts = await listDrafts(dir)
         // 定稿了就不再自动改。
         if (drafts.some(item => item.name === 'final.md')) return true
-        if (!drafts.some(item => item.name === 'draft.md')) return false
-        const meta = await readDraftMeta(dir, 'draft.md')
-        const text = await readFile(join(dir, 'draft.md'), 'utf8').catch(() => null)
+        const draft = await currentDraft(cfg, scope, period, key)
+        if (!draft.name) return false
+        const pointer = await loadJson(join(dir, 'current.json'), null)
+        if (pointer?.current === draft.name && pointer.kind && pointer.kind !== 'draft') return true
         // 草稿被人改过才跳过；没人动过就让定时任务刷新成最新一天的内容。
-        if (!meta?.draftSha256 || text === null) return true
-        return sha256(text) !== meta.draftSha256
+        if (!draft.meta?.draftSha256 || draft.text === null) return true
+        return draft.sha !== draft.meta.draftSha256
       },
       generate: ({ scope, period, key }) => generate(rt, cfg, scope, period, key, 'schedule'),
       persist: (nextState) => saveJson(stateFile(), nextState),

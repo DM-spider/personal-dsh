@@ -8,7 +8,7 @@ const source = await readFile(new URL('../../packages/plugin-daily-report/index.
 const promptStart = source.indexOf('function reportHeadings(')
 const promptEnd = source.indexOf('async function callModel(', promptStart)
 const prompts = source.slice(promptStart, promptEnd)
-const names = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'buildSpanInput', 'aggregateDailies', 'renderDaily', 'baseName', 'composeDaily', 'composeSpan']
+const names = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'buildSpanInput', 'aggregateDailies', 'headerOf', 'renderDaily', 'baseName', 'composeDaily', 'composeSpan']
 const definitions = names.map(name => {
   const start = source.indexOf((['composeDaily', 'composeSpan'].includes(name) ? 'async ' : '') + `function ${name}(`)
   const end = source.indexOf('\n}', start) + 2
@@ -25,14 +25,13 @@ const sessions = [{ id: 'session-1', project: '个人工作台', title: '调整�
 }]
 const legacyDaily = '# 日报\n## 今天做了什么\n### 个人工作台：报告规则调整\n1. 报告规则：已完成两章结构。\n## 理解与产出\n### 个人工作台：产出说明\n1. 交付物：形成报告规则文档。\n## 还没弄懂\n- 旧卡点：看不到后续运行。\n## 建议\n- 旧建议：再花时间测一遍。'
 
-function fixture({ output = '', fail = false, items = [{ day: '2026-11-02', text: legacyDaily, meta: {} }] } = {}) {
+function fixture({ output = '', fail = false, missing = [], items = [{ day: '2026-11-02', text: legacyDaily, meta: {} }] } = {}) {
   const calls = []
   const context = {
     SOURCE_LABEL: { codex: 'Codex' },
     periodRange: () => range, shortLabelOf: () => ({ text: '示例期间' }), dayOf: () => '2026-11-02', weekdayOf: () => '周一', periodKey: () => '2026-W45', dayStart: () => 1,
     clockOf: () => '09:00', productsOf: () => [], sha256: () => 'example-hash',
-    headerOf: (_scope, _period, _key, _range, _meta, detail) => '# 示例报告\n\n> ' + detail + '\n\n',
-    readDailyReports: async () => ({ items, missing: [] }), spanAnnotations: async () => { throw new Error('independent generation must not read annotations') },
+    readDailyReports: async () => ({ items, missing }), spanAnnotations: async () => { throw new Error('independent generation must not read annotations') },
     callModelWithRetry: async (_rt, system, input) => {
       calls.push({ system, input })
       if (fail) throw new Error('model-unavailable')
@@ -58,7 +57,7 @@ test('six composition routes use project daily records and two-section span repo
     assert.equal(result.meta.model.fallback, false, scope + ':' + period)
     assert.deepEqual([...result.text.matchAll(/^## (.+)$/gm)].map(match => match[1]), period === 'daily' ? [] : [first, second])
     assert.match(result.text, /### 个人工作台：报告规则调整/)
-    assert.doesNotMatch(result.text, /额外检查/)
+    assert.doesNotMatch(result.text, /额外检查|^>/m)
     assert.equal(env.calls.length, 1)
     if (period !== 'daily') assert.doesNotMatch(env.calls[0].input, /旧卡点|旧建议/)
   }
@@ -82,7 +81,7 @@ test('model failures keep the appropriate daily or span structure without revivi
     assert.equal(result.meta.model.fallback, true)
     assert.deepEqual([...result.text.matchAll(/^## (.+)$/gm)].map(match => match[1]), headings)
     assert.match(result.text, /### 个人工作台：/)
-    assert.doesNotMatch(result.text, /旧卡点|旧建议|再花时间测一遍|进行中 \/ 未见收尾/)
+    assert.doesNotMatch(result.text, /旧卡点|旧建议|再花时间测一遍|进行中 \/ 未见收尾|^>/m)
     if (period !== 'daily') {
       assert.equal([...result.text.matchAll(/^### 个人工作台：/gm)].length, 1, 'same project merges across days')
       assert.match(result.text, /暂无明确计划/)
@@ -102,4 +101,12 @@ test('span composition still refuses to invent a report when no daily source exi
   const env = fixture({ items: [] })
   assert.equal((await env.compose('work', 'weekly')).error, 'no-daily')
   assert.equal(env.calls.length, 0)
+})
+
+test('summaries report missing daily records without a model or source footer', async () => {
+  const env = fixture({ fail: true, missing: ['2026-11-03'] })
+  const result = await env.compose('work', 'weekly')
+  assert.match(result.text, /^> 数据可能不完整：缺 11-03 日的日报$/m)
+  assert.doesNotMatch(result.text, /依据|由 .* 汇总|模型不可用/)
+  assert.equal(result.meta.dailies.used.length, 1)
 })

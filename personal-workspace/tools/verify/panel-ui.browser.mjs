@@ -285,7 +285,7 @@ try {
     const before = posts.length
     assert.equal(await page.getByRole('heading', { name: '项目分类', exact: true }).count(), 0)
     assert.equal(await page.getByLabel('本机分类根目录', { exact: true }).count(), 0)
-    await page.getByText('上传时按会话的实际项目文件夹归档。', { exact: true }).waitFor()
+    await page.getByText('上传时按会话的实际项目文件夹归档', { exact: true }).waitFor()
     for (const width of [1200, 760, 420]) {
       await page.setViewportSize({ width, height: 980 })
       await page.locator('.pw-sync-settings').screenshot({ path: join(output, 'session-upload-settings-' + width + '.png') })
@@ -320,6 +320,24 @@ try {
     await page.setViewportSize({ width: 1440, height: 980 })
     await mount('daily-report')
     await page.locator('.pw-rep-doc').waitFor()
+    for (const width of [1440, 440]) {
+      await page.setViewportSize({ width, height: 980 })
+      const body = page.locator('.pw-rep-body')
+      const record = page.locator('.pw-record').filter({ has: page.locator('.pw-report-file') })
+      const expandedPath = await page.locator('.pw-report-file').boundingBox()
+      const divider = await body.boundingBox()
+      const recordBox = await record.boundingBox()
+      assert.equal(await body.evaluate(node => getComputedStyle(node).borderTopStyle), 'solid')
+      assert.ok(Math.abs(divider.x - expandedPath.x) <= 1, 'divider aligns with the path')
+      assert.ok(divider.x > recordBox.x + 12 && divider.x + divider.width < recordBox.x + recordBox.width - 12, 'divider leaves space at both card edges')
+      await page.getByRole('button', { name: '收起', exact: true }).click()
+      const collapsedPath = await page.locator('.pw-report-file').boundingBox()
+      const collapsedCard = await record.boundingBox()
+      assert.ok(Math.abs(expandedPath.y - collapsedPath.y) <= 1, 'collapse preserves path position')
+      assert.ok(Math.abs(collapsedCard.y + collapsedCard.height - divider.y) <= 3, 'collapsed border aligns with divider')
+      await page.getByRole('button', { name: '预览', exact: true }).click()
+    }
+    await page.setViewportSize({ width: 1440, height: 980 })
     await page.getByRole('button', { name: '收起', exact: true }).click()
     assert.equal(await page.locator('.pw-rep-doc').count(), 0, 'document can be collapsed')
     if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
@@ -331,7 +349,7 @@ try {
     assert.ok((await page.locator('.pw-report-toolbar').boundingBox()).height < 76, 'toolbar is a single row')
     assert.equal(await page.getByText('完成项目功能', { exact: true }).count(), 1)
     await page.setViewportSize({ width: 440, height: 900 })
-    await page.getByRole('button', { name: '添加批注', exact: true }).click()
+    await page.getByRole('button', { name: '整篇批注', exact: true }).click()
     const editor = await page.getByLabel('整篇批注内容').boundingBox()
     assert.ok(editor.y >= 0 && editor.y + editor.height <= 900, 'narrow editor stays in view')
     await page.keyboard.press('Escape')
@@ -348,7 +366,7 @@ try {
     const input = work.getByRole('textbox', { name: '填写项目目录路径' })
     const add = work.getByRole('button', { name: '添加', exact: true })
     const paths = ['/Users/me/Developer/shenshui', '/Volumes/Work/other-project', '/Users/me/Developer/notes']
-    await work.getByText('当前沿用已有项目配置，添加路径后会自动归类。', { exact: true }).waitFor()
+    await work.getByText('当前沿用已有项目配置，添加路径后会自动归类', { exact: true }).waitFor()
     await input.fill(paths[0])
     const before = reportConfigPosts.length
     await input.blur()
@@ -433,7 +451,22 @@ try {
     assert.equal(await study.getByText(syncPath, { exact: true }).count(), 0)
     assert.equal(await source.getByText(syncPath, { exact: true }).count(), 1)
   })
-  await check('report rail stays inside the panel and its last note and composer are reachable', async () => {
+  await check('empty annotations fit beside a short report without scrollbars', async () => {
+    reportAnnotations = []
+    revisionText = '# 工作日报\n本期没有可整理的项目记录。'
+    await mount('archive')
+    await mount('daily-report')
+    for (const width of [1200, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      const rail = page.getByRole('region', { name: '批注', exact: true })
+      await rail.getByText('还没有批注', { exact: true }).waitFor()
+      assert.ok(await rail.evaluate(node => node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1), 'empty state fits without either scrollbar')
+      assert.equal(await rail.getByRole('button', { name: '按批注修改报告', exact: true }).count(), 0)
+      await rail.screenshot({ path: join(output, 'annotation-empty-' + width + '.png') })
+    }
+    revisionText = null
+  })
+  await check('annotation rail stays within report height and scrolls to the last card and actions', async () => {
     await page.setViewportSize({ width: 1200, height: 900 })
     const frame = await page.addStyleTag({ content: '#root{height:520px!important;overflow:hidden}' })
     reportAnnotations = Array.from({ length: 8 }, (_, index) => ({
@@ -450,35 +483,66 @@ try {
     if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
     await page.locator('.pw-rep-note').first().waitFor()
-    await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 520 })
-    await page.waitForTimeout(120)
-    const fit = await page.evaluate(() => {
-      const panel = document.querySelector('.pw-panel')
-      const rail = document.querySelector('.pw-rep-rail')
-      const panelBox = panel.getBoundingClientRect()
-      const railBox = rail.getBoundingClientRect()
-      return {
-        panelTop: panelBox.top, panelBottom: panelBox.bottom,
-        railTop: railBox.top, railBottom: railBox.bottom,
-        railClientHeight: rail.clientHeight, railScrollHeight: rail.scrollHeight,
-      }
-    })
-    assert.ok(fit.railBottom <= fit.panelBottom + 1, 'rail bottom ' + fit.railBottom + ' <= panel bottom ' + fit.panelBottom)
-    assert.ok(fit.railClientHeight <= fit.panelBottom - 32 + 1, 'rail height fits the panel viewport')
-    assert.ok(fit.railScrollHeight > fit.railClientHeight, 'rail content scrolls internally')
-    await page.locator('.pw-rep-rail').evaluate(node => { node.scrollTop = node.scrollHeight })
-    await page.waitForTimeout(80)
-    const lastNote = await page.locator('.pw-rep-note').last().boundingBox()
-    assert.ok(lastNote.y + lastNote.height <= fit.panelBottom + 1, 'last note ends inside the panel')
-    await page.getByRole('button', { name: '添加批注', exact: true }).click()
-    await page.getByLabel('整篇批注内容').waitFor()
-    await page.waitForTimeout(120)
-    const composer = await page.getByLabel('整篇批注内容').boundingBox()
-    assert.ok(composer.y >= fit.panelTop && composer.y + composer.height <= fit.panelBottom + 1, 'composer stays inside the panel')
+    const rail = page.locator('.pw-rep-rail')
+    assert.equal(await rail.locator('.pw-rep-note').count(), 8)
+    assert.equal(await rail.evaluate(node => node.scrollHeight > node.clientHeight), true, 'overflowing rail scrolls internally')
+    const previewHeight = await page.locator('.pw-rep-preview-wrap').evaluate(node => node.getBoundingClientRect().height)
+    const railHeight = await rail.evaluate(node => node.getBoundingClientRect().height)
+    assert.ok(railHeight <= previewHeight + 1, 'rail never exceeds report height')
+    await rail.locator('.pw-rep-note').first().hover()
+    const start = await rail.evaluate(node => node.scrollTop)
+    const bottom = rail.getByRole('button', { name: /按 8 条批注修改报告/ })
+    for (let step = 0; step < 12; step++) {
+      await page.mouse.wheel(0, 230)
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      if (await bottom.evaluate(node => {
+        const box = node.getBoundingClientRect(), rail = node.closest('.pw-rep-rail').getBoundingClientRect()
+        return box.top >= rail.top && box.bottom <= rail.bottom
+      })) break
+    }
+    assert.ok(await rail.evaluate(node => node.scrollTop) > start, 'wheel over annotations scrolls the rail')
+    const railBox = await rail.boundingBox()
+    const bottomBox = await bottom.boundingBox()
+    assert.ok(bottomBox.y >= railBox.y && bottomBox.y + bottomBox.height <= railBox.y + railBox.height + 1, 'the last card and revision button are reachable by rail scrolling')
     await page.screenshot({ path: join(output, 'report-rail-bottom.png') })
+    await rail.getByRole('button', { name: '按 8 条批注修改报告', exact: true }).scrollIntoViewIfNeeded()
+    await page.getByRole('button', { name: '整篇批注', exact: true }).click()
+    await page.getByLabel('整篇批注内容').waitFor()
+    const composer = await page.getByLabel('整篇批注内容').boundingBox()
+    const composerRailBox = await rail.boundingBox()
+    assert.ok(composer.y >= composerRailBox.y && composer.y + composer.height <= composerRailBox.y + composerRailBox.height + 1, 'composer stays inside the rail')
+    const firstCard = await page.locator('.pw-rep-note').first().boundingBox()
+    assert.ok(composer.y + composer.height <= firstCard.y, 'whole-report composer precedes every existing card')
     reportAnnotations = []
     await frame.evaluate(node => node.remove())
     await page.setViewportSize({ width: 1100, height: 980 })
+  })
+  await check('dragging report text in either direction opens a comment with the same selection', async () => {
+    await mount('archive')
+    await mount('daily-report')
+    const line = page.locator('.pw-rep-doc').getByText('完成项目功能', { exact: true })
+    await line.scrollIntoViewIfNeeded()
+    for (const reverse of [false, true]) {
+      const points = await line.evaluate(node => {
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const rect = range.getBoundingClientRect()
+        return { left: rect.left + 1, right: rect.right - 1, y: rect.top + rect.height / 2 }
+      })
+      await page.mouse.move(reverse ? points.right : points.left, points.y)
+      await page.mouse.down()
+      await page.mouse.move(reverse ? points.left : points.right, points.y, { steps: 8 })
+      await page.mouse.up()
+      await page.getByRole('button', { name: '批注', exact: true }).click()
+      const composer = page.getByRole('textbox', { name: '批注内容', exact: true }).locator('..')
+      await composer.getByText('完成项目功能', { exact: true }).waitFor()
+      assert.equal(await composer.evaluate(node => {
+        const cards = node.parentElement.querySelectorAll('.pw-rep-note')
+        return [...cards].every(card => Boolean(card.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING))
+      }), true, 'inline composer follows existing cards')
+      await composer.getByRole('button', { name: '取消', exact: true }).click()
+      await line.scrollIntoViewIfNeeded()
+    }
   })
   await check('a quote that spans a heading and its list scrolls to the first block', async () => {
     await page.setViewportSize({ width: 1200, height: 900 })
@@ -611,7 +675,7 @@ try {
     await ready()
     if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
     await page.locator('.pw-rep-doc').waitFor()
-    await page.getByRole('button', { name: '添加批注' }).click()
+    await page.getByRole('button', { name: '整篇批注' }).click()
     await page.getByRole('textbox', { name: '整篇批注内容' }).fill('切换期间不要误存到下一份日报')
     const before = await page.locator('.pw-record').boundingBox()
     studyAnnotations = [{ id: 'first-study-note', kind: 'overall', note: '学习日报的批注随正文一起加载', createdAt: new Date(now).toISOString() }]
@@ -858,7 +922,7 @@ try {
   })
   await check('report annotation respects composition input and saves by Enter without losing the document', async () => {
     await mount('daily-report')
-    await page.getByRole('button', { name: '添加批注', exact: true }).click()
+    await page.getByRole('button', { name: '整篇批注', exact: true }).click()
     const input = page.getByLabel('整篇批注内容')
     for (const width of [1440, 420]) {
       await page.setViewportSize({ width, height: 900 })
@@ -868,8 +932,12 @@ try {
       await save.scrollIntoViewIfNeeded()
       assert.equal(await save.evaluate(node => getComputedStyle(node).whiteSpace), 'nowrap')
       assert.equal(await cancel.evaluate(node => getComputedStyle(node).whiteSpace), 'nowrap')
-      const hint = await composer.getByText('Enter 保存 · Shift+Enter 换行', { exact: true }).boundingBox()
-      assert.ok(hint.y + hint.height <= (await save.boundingBox()).y, 'shortcut hint has its own row')
+      assert.equal(await composer.getByText('Enter 保存 · Shift+Enter 换行', { exact: true }).count(), 0)
+      const buttonAppearance = node => {
+        const { backgroundColor, borderTopColor, height } = getComputedStyle(node)
+        return { backgroundColor, borderTopColor, height }
+      }
+      assert.deepEqual(await save.evaluate(buttonAppearance), await cancel.evaluate(buttonAppearance))
       assert.equal(await composer.evaluate(node => getComputedStyle(node).boxShadow), 'none')
       await page.screenshot({ path: join(output, 'annotation-composer-' + width + '.png') })
     }
@@ -877,10 +945,10 @@ try {
     await input.evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })))
     assert.equal(annotationPosts.length, 0, 'composition Enter does not submit')
     await input.press('Enter')
-    await page.locator('.pw-rep-note').getByText('保留结论，并补充验证依据。', { exact: true }).waitFor()
+    await page.locator('.pw-rep-note').first().getByText('保留结论，并补充验证依据。', { exact: true }).waitFor()
     assert.equal(annotationPosts.length, 1)
     assert.equal(annotationPosts[0].scope, 'work')
-    await page.waitForFunction(() => document.activeElement?.textContent === '＋添加批注')
+    await page.waitForFunction(() => document.activeElement?.textContent === '＋整篇批注')
     assert.equal(await page.locator('.pw-rep-doc').count(), 1)
     reportAnnotations = []
   })
@@ -970,7 +1038,11 @@ try {
         if (key === 'daily-report' && width === 420) {
           const rail = await page.locator('.pw-rep-rail').boundingBox()
           const body = await page.locator('.pw-rep-body').boundingBox()
-          assert.ok(Math.abs(rail.width - body.width) <= 1, 'narrow annotation rail fills its container')
+          const bodyPadding = await page.locator('.pw-rep-body').evaluate(node => {
+            const style = getComputedStyle(node)
+            return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+          })
+          assert.ok(Math.abs(rail.width - body.width + bodyPadding) <= 1, 'narrow annotation rail fills the padded container')
         }
         await page.screenshot({ path: join(output, key + '-' + width + '.png') })
         if (key === 'evolution' && width === 420) {

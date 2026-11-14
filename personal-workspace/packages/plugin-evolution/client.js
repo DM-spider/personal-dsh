@@ -222,7 +222,7 @@ window.__ModuleLoader__.load({
             body: h('div', null,
               ((status && status.inputs) || []).map(input => h('div', { key: input.file, style: S.inputFile },
                 h('strong', { style: { fontWeight: 500 } }, input.file), h('span', { style: S.path }, input.path))),
-              h('div', { style: { ...S.meta, marginTop: 12 } }, '修改输入文件后读取事项。这里只生成方案、记录结果与发布记录；代码修改和实际发布由你另行执行。')) }),
+              h('div', { style: { ...S.meta, marginTop: 12 } }, '修改输入文件后读取事项。这里只生成方案、记录结果与发布记录；代码修改和实际发布由你另行执行')) }),
         ))
     }
 
