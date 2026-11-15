@@ -57,6 +57,23 @@ window.__ModuleLoader__.load({
       return detail.startsWith(fallback) ? detail : fallback + '：' + detail
     }
 
+    let reportWarm = null
+    let reportAnnotationsWarm = []
+    const isDefaultReport = result => result?.scope === INITIAL_SELECTION.scope
+      && result?.period === INITIAL_SELECTION.period
+      && result?.isCurrent !== false
+    const reportWarmPromise = callJson(STATUS_URL + '?' + new URLSearchParams({
+      scope: INITIAL_SELECTION.scope,
+      period: INITIAL_SELECTION.period,
+    }).toString()).then(result => {
+      if (!result.ok) return null
+      if (!reportWarm) {
+        reportWarm = result
+        reportAnnotationsWarm = Array.isArray(result.annotations) ? result.annotations : []
+      }
+      return reportWarm
+    }).catch(() => null)
+
     function when(ms) {
       if (!ms) return '—'
       const date = new Date(ms)
@@ -264,17 +281,18 @@ window.__ModuleLoader__.load({
     /* ---------------------------- 面板 ---------------------------- */
 
     function Workbench() {
-      const [{ scope, period, key }, setSelection] = useState(INITIAL_SELECTION)
-      const [status, setStatus] = useState(null)
+      const initialTarget = useRef(reportWarm ? { ...INITIAL_SELECTION, key: reportWarm.key } : INITIAL_SELECTION)
+      const [{ scope, period, key }, setSelection] = useState(initialTarget.current)
+      const [status, setStatus] = useState(reportWarm)
       const [busy, setBusy] = useState('')
-      const [loading, setLoading] = useState(true)
+      const [loading, setLoading] = useState(!reportWarm)
       const [note, setNote] = useState(null)
       const [preview, setPreview] = useState(true)
       const [newSource, setNewSource] = useState('')
       const [newOutput, setNewOutput] = useState('')
       const [newProjectPath, setNewProjectPath] = useState('')
       const [cronDraft, setCronDraft] = useState(null)
-      const [annotations, setAnnotations] = useState([])
+      const [annotations, setAnnotations] = useState(reportAnnotationsWarm)
       const [showHistory, setShowHistory] = useState(false)
       const [annotationDraft, setAnnotationDraft] = useState(null)
       const [annotationNote, setAnnotationNote] = useState('')
@@ -294,8 +312,8 @@ window.__ModuleLoader__.load({
       const returnFocusRef = useRef('')
       const scrollRailRef = useRef(false)
       const alive = useRef(true)
-      const requested = useRef(INITIAL_SELECTION)
-      const displayed = useRef(requested.current)
+      const requested = useRef(initialTarget.current)
+      const displayed = useRef(initialTarget.current)
       const reading = useRef(false)
       const operating = useRef(false)
       const loadSequence = useRef(0)
@@ -307,6 +325,23 @@ window.__ModuleLoader__.load({
           alive.current = false
         }
       }, [])
+
+      useEffect(() => {
+        if (status) return undefined
+        let cancelled = false
+        reportWarmPromise.then(result => {
+          if (!result || cancelled || !alive.current) return
+          if (requested.current !== INITIAL_SELECTION || displayed.current !== INITIAL_SELECTION) return
+          const next = { ...INITIAL_SELECTION, key: result.key }
+          requested.current = next
+          displayed.current = next
+          setSelection(next)
+          setStatus(result)
+          setAnnotations(Array.isArray(result.annotations) ? result.annotations : [])
+          setLoading(false)
+        })
+        return () => { cancelled = true }
+      }, [status])
 
       const say = useCallback((tone, text, area) => setNote({ tone, text, area }), [])
 
@@ -341,9 +376,11 @@ window.__ModuleLoader__.load({
           // 将期间选择与正文一起提交，读取期间保留原来的完整视图。
           setSelection(next)
           setStatus(result)
+          if (isDefaultReport(result)) reportWarm = result
           if (scopeChanged) setNewProjectPath('')
           if (Array.isArray(result.annotations) && (changed || annotationSequence === annotationLoadSequence.current)) {
             ++annotationLoadSequence.current
+            if (isDefaultReport(result)) reportAnnotationsWarm = result.annotations
             setAnnotations(result.annotations)
           } else if (changed) {
             ++annotationLoadSequence.current
@@ -378,7 +415,10 @@ window.__ModuleLoader__.load({
         if (target.key) query.set('key', target.key)
         const result = await callJson(ANNOTATIONS_URL + '?' + query.toString())
         if (!alive.current || target !== displayed.current || sequence !== annotationLoadSequence.current) return
-        setAnnotations(result && result.ok && Array.isArray(result.items) ? result.items : [])
+        if (!result || !result.ok || !Array.isArray(result.items)) return
+        if (reportWarm && reportWarm.isCurrent !== false && target.scope === reportWarm.scope && target.period === reportWarm.period
+          && (!target.key || target.key === reportWarm.key)) reportAnnotationsWarm = result.items
+        setAnnotations(result.items)
       }, [])
 
       const focusPreview = useCallback(() => {
@@ -613,7 +653,7 @@ window.__ModuleLoader__.load({
       }, [annotationOpen])
 
       useEffect(() => {
-        load(requested.current, true)
+        load(requested.current, !reportWarm)
       }, [load])
 
       useEffect(() => {
@@ -749,8 +789,10 @@ window.__ModuleLoader__.load({
       const hasLegacyProjects = !savedProjectRoots && config.projects?.some(item => item.scope === scope)
       const hasProjects = projectRoots.length > 0 || hasLegacyProjects
       const blocked = Boolean(busy) || loading
+      const navigating = Boolean(status) && loading && !busy
       const preservingControls = Boolean(status) && (busy === 'config' || (loading && !busy))
       const generateUnavailable = Boolean(annotationBusy || annotationOpen || annotationEditing || !status || (period === 'daily' && !hasProjects))
+      const primaryMuted = Boolean(busy) || generateUnavailable
 
       useLayoutEffect(() => {
         if (blocked || !restoreProjectPathFocus.current) return
@@ -837,10 +879,22 @@ window.__ModuleLoader__.load({
       const pendingOverall = pendingAnnotations.filter(item => item.kind === 'overall').reverse()
       const pendingInline = pendingAnnotations.filter(item => item.kind !== 'overall')
       const historyAnnotations = annotations.filter(item => item.status === 'resolved')
+      const annotationAddReady = Boolean(status) && !busy && !annotationOpen && !annotationBusy
+      const annotationReviseReady = pendingAnnotations.length > 0 && !busy && !annotationOpen && !annotationEditing && !annotationBusy
       const renderAnnotation = (item) => {
         const editing = annotationEditing && annotationEditing.id === item.id
-        const disabled = Boolean(busy || annotationBusy || loading)
-        const button = (label, action, style, extra = {}) => h('button', { type: 'button', style, disabled, onClick: action, ...extra }, label)
+        const operationDisabled = Boolean(busy || annotationBusy)
+        const button = (label, action, style, extra = {}) => {
+          const unavailable = extra.disabled ?? operationDisabled
+          return h('button', {
+            type: 'button',
+            style,
+            disabled: unavailable || loading,
+            'data-keep-tone': navigating && !unavailable ? '1' : undefined,
+            onClick: action,
+            ...extra,
+          }, label)
+        }
         return h('div', { key: item.id, style: S.annotationItem, className: 'pw-rep-note' },
           h('div', { style: S.annotationMeta },
             h('span', { style: { color: C.text } }, item.kind === 'overall' ? '整篇批注' : '原文批注'),
@@ -861,7 +915,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pw-rep-note-actions' },
               editing ? [
                 button('取消', cancelEdit, S.annotationAction, { key: 'cancel' }),
-                button(annotationBusy ? '保存中…' : '保存修改', saveAnnotationEdit, S.annotationSave, { key: 'save', disabled: disabled || !annotationEditing.note.trim() }),
+                button(annotationBusy ? '保存中…' : '保存修改', saveAnnotationEdit, S.annotationSave, { key: 'save', disabled: operationDisabled || !annotationEditing.note.trim() }),
               ] : annotationConfirm === item.id ? [
                 h('span', { key: 'question', style: S.annotationHint }, '删除这条批注？'),
                 button('取消', () => setAnnotationConfirm(null), S.annotationAction, { key: 'cancel' }),
@@ -929,6 +983,9 @@ window.__ModuleLoader__.load({
               '.pw-rep-project-paths .pw-path-remove:not(:disabled){opacity:1;pointer-events:auto}',
               '.pw-rep[data-preserve-controls="1"] :is(.pw-rep-project-paths .pw-path-remove,button[data-keep-tone="1"]:disabled,.pw-path-add-row:has(input:not(:placeholder-shown)) .pw-path-add-button:disabled){opacity:1}',
               '.pw-rep[data-preserve-controls="1"] .pw-path-row:is(:hover,:focus-within) .pw-path-remove:disabled{opacity:1}',
+              '.pw-rep[data-preserve-controls="1"] .pw-rep-nav[data-keep-tone="1"]:disabled{opacity:1}',
+              '.pw-rep[data-preserve-controls="1"] .pw-rep-link[data-keep-tone="1"]:disabled{color:' + C.brand + '}',
+              '.pw-rep[data-preserve-controls="1"] .pw-switch:disabled{opacity:1}',
               '.pw-rep-rail{contain:size;min-width:0;min-height:0;overflow-y:auto;scrollbar-gutter:stable;border-left:1px solid ' + C.border + ';padding:0 8px 12px 16px;background:' + C.base + '}',
               '.pw-rep-rail[data-empty="1"]{contain:none;overflow:visible;scrollbar-gutter:auto;max-height:none}',
               '@container (max-width:840px){.pw-rep-body{grid-template-columns:minmax(0,1fr)}.pw-rep-rail{contain:none;max-height:min(28rem,60vh);border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
@@ -943,7 +1000,7 @@ window.__ModuleLoader__.load({
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
               h('h1', { style: S.title }, '报告'),
-              h('button', { type: 'button', style: S.primary, disabled: blocked || generateUnavailable, 'data-keep-tone': generateUnavailable ? undefined : '1', onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
+              h('button', { type: 'button', style: primaryMuted ? S.primaryDisabled : S.primary, disabled: blocked || generateUnavailable, 'data-keep-tone': primaryMuted ? undefined : '1', onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
           ),
           h('div', { style: S.toolbar, className: 'pw-report-toolbar', 'aria-busy': loading },
             h('div', { style: S.filters },
@@ -956,12 +1013,12 @@ window.__ModuleLoader__.load({
             ),
             h('div', { style: S.navGroup },
               status && !status.isCurrent
-                ? h('button', { type: 'button', className: 'pw-rep-link pw-rep-back', style: { marginRight: 8 }, disabled: loading, onClick: () => navigate({ scope, period, key: null }) }, '回到当前')
+                ? h('button', { type: 'button', className: 'pw-rep-link pw-rep-back', style: { marginRight: 8 }, disabled: loading, 'data-keep-tone': navigating ? '1' : undefined, onClick: () => navigate({ scope, period, key: null }) }, '回到当前')
                 : null,
-              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '上一期', disabled: loading || !status?.prevKey, onClick: () => move(-1) }, h(Chevron, { dir: 'left' })),
+              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '上一期', disabled: loading || !status?.prevKey, 'data-keep-tone': navigating && status?.prevKey ? '1' : undefined, onClick: () => move(-1) }, h(Chevron, { dir: 'left' })),
               h('span', { style: S.dateText }, rangeText),
               short.weekday ? h('span', { style: S.weekday }, short.weekday) : null,
-              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '下一期', disabled: loading || !status?.nextKey || status.isCurrent, onClick: () => move(1) }, h(Chevron, { dir: 'right' })),
+              h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '下一期', disabled: loading || !status?.nextKey || status.isCurrent, 'data-keep-tone': navigating && status?.nextKey && !status.isCurrent ? '1' : undefined, onClick: () => move(1) }, h(Chevron, { dir: 'right' })),
             ),
           ),
 
@@ -1036,6 +1093,7 @@ window.__ModuleLoader__.load({
                             style: S.annotationAdd,
                             ref: addButtonRef,
                             disabled: Boolean(busy || loading || annotationOpen || annotationBusy),
+                            'data-keep-tone': navigating && annotationAddReady ? '1' : undefined,
                             onClick: startOverall,
                           }, h('span', { 'aria-hidden': true }, '＋'), '整篇批注'),
                         ),
@@ -1050,6 +1108,7 @@ window.__ModuleLoader__.load({
                         annotations.length || annotationOpen ? h('button', {
                           type: 'button', style: S.annotationRevise,
                           disabled: Boolean(busy || loading || annotationBusy || annotationOpen || annotationEditing || !pendingAnnotations.length),
+                          'data-keep-tone': navigating && annotationReviseReady ? '1' : undefined,
                           onClick: revise,
                         }, busy === 'revise' ? '修改中…' : pendingAnnotations.length ? '按 ' + pendingAnnotations.length + ' 条批注修改报告' : '按批注修改报告') : null,
                         historyAnnotations.length ? h('div', { style: { marginTop: 16, paddingTop: 12, borderTop: '1px solid ' + C.border } },
@@ -1249,11 +1308,13 @@ window.__ModuleLoader__.load({
         dim: 'var(--dsw-alias-label-secondary, #596579)',
         faint: 'var(--dsw-alias-label-tertiary, rgba(17,24,39,0.45))',
         brand: 'var(--dsw-alias-brand-primary, #2563eb)',
+        onBrand: 'var(--dsw-alias-bg-base, #fff)',
         ok: 'var(--dsw-alias-state-success-primary, #16804a)',
         warn: 'var(--dsw-alias-state-warn-primary, #946200)',
         err: 'var(--dsw-alias-state-error-primary, #c53639)',
       }
       const mono = 'ui-monospace, SFMono-Regular, Consolas, monospace'
+      const primary = { border: '1px solid ' + C.brand, background: C.brand, color: C.onBrand, borderRadius: 9, padding: '0 20px', height: 38, minWidth: 94, fontSize: 13, fontWeight: 550, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }
       const S = {
         input: { flex: 1, minWidth: 0, border: '1px solid ' + C.border, background: C.base, color: C.text, borderRadius: 8, padding: '0 12px', height: 36, fontSize: 12, fontFamily: 'inherit', boxSizing: 'border-box' },
         root: { height: '100%', overflow: 'auto', scrollbarGutter: 'stable', overflowAnchor: 'none', background: C.layer1, color: C.text, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, containerType: 'inline-size' },
@@ -1270,7 +1331,8 @@ window.__ModuleLoader__.load({
         desc: { marginTop: 4, fontSize: 12, color: C.dim, lineHeight: 1.8, maxWidth: 640 },
         tools: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
         body: { marginTop: 18 },
-        primary: { border: '1px solid ' + C.brand, background: C.brand, color: '#fff', borderRadius: 9, padding: '0 20px', height: 38, minWidth: 94, fontSize: 13, fontWeight: 550, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
+        primary,
+        primaryDisabled: { ...primary, border: '1px solid ' + C.border, background: C.layer2, color: C.dim, cursor: 'default', opacity: 1 },
         ghost: { border: '1px solid ' + C.borderStrong, background: C.base, color: C.text, borderRadius: 8, padding: '0 14px', height: 34, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
         time: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '0 10px', height: 34, fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' },
         cron: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '0 10px', height: 34, width: 152, fontSize: 13, fontFamily: mono, boxSizing: 'border-box' },
@@ -1291,10 +1353,10 @@ window.__ModuleLoader__.load({
       const css = [
         '.pw-panel *{box-sizing:border-box}',
         '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel textarea{font-family:inherit}',
-        '.pw-panel textarea:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
+        '.pw-panel textarea:focus,.pw-panel textarea:focus-visible{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         '.pw-panel button:not(:disabled):hover{filter:brightness(.97)}',
         '@media(prefers-reduced-motion:reduce){.pw-panel *{transition:none!important;scroll-behavior:auto!important}}',
-        '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary{transition:background .15s,border-color .15s}',
+        '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary,.pw-panel textarea{transition:background .15s,border-color .15s,box-shadow .15s}',
         '.pw-panel :is(button,input,select,summary):focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
         '.pw-panel :is(input,select):focus-visible{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         '.pw-panel button:disabled{cursor:default}',
@@ -1340,9 +1402,9 @@ window.__ModuleLoader__.load({
           details.length ? h('div', { className: 'pw-record-body', style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 } }, details) : null)
       }
       function Switch({ checked, onChange, disabled, label = '定时任务' }) {
-        return h('button', { type: 'button', role: 'switch', 'aria-label': label, 'aria-checked': Boolean(checked), onClick: onChange, disabled,
+        return h('button', { type: 'button', role: 'switch', className: 'pw-switch', 'aria-label': label, 'aria-checked': Boolean(checked), onClick: onChange, disabled,
           style: { display: 'inline-flex', alignItems: 'center', justifyContent: checked ? 'flex-end' : 'flex-start', width: 38, height: 22, padding: 2, border: 0, borderRadius: 999, background: checked ? C.brand : C.borderStrong, cursor: 'pointer', flex: '0 0 auto' } },
-        h('span', { style: { width: 18, height: 18, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,.18)' } }))
+        h('span', { className: 'pw-switch-knob', style: { width: 18, height: 18, borderRadius: '50%', background: checked ? C.onBrand : '#fff', boxShadow: '0 1px 2px rgba(0,0,0,.18)' } }))
       }
       function PathList({ rows = [], empty = '暂无配置', onRemove, busy }) {
         if (!rows.length) return h('div', { style: S.empty }, empty)
@@ -1351,7 +1413,7 @@ window.__ModuleLoader__.load({
             h('span', { style: S.fieldPath }, row.path),
             row.inactive ? h('span', { style: { fontSize: 12, color: C.dim, flex: '0 0 auto' } }, '未启用') :
             row.readable === false ? h('span', { style: { fontSize: 12, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null),
-          row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + row.path, disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
+          row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + (row.removeLabel || row.path), disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
       }
       function AddRow({ value, onChange, onAdd, placeholder, busy }) {
         const disabled = busy || !value.trim()

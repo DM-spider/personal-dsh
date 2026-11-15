@@ -1,8 +1,7 @@
 /**
- * PDSH 分组 · 宿主半部
+ * PDSH 入口菜单 · 宿主半部
  *
- * 只有客户端半部：在 `sidebar.footer.action` 注册可展开的 PDSH 分组，
- * 并把 `workspace.nav.entry` 声明为该分组的子槽位。
- * 各面板插件自己往子槽位注册入口；这个插件不写死任何面板。
+ * 客户端在 `sidebar.footer.action` 注册入口按钮，并声明子槽位
+ * `workspace.nav.entry`；各面板插件只负责注册自己的入口。
  */
 export function apply() {}

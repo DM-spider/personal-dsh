@@ -1,99 +1,30 @@
 /**
- * 自进化插件 · 宿主半部（第一阶段：输入、状态、方案、尝试记录）
- *
- * 刻意不做的：这一版不会自己改代码、不会自己发布。
- * 它负责的是"把要做的事变成可追踪的条目"，并把执行与验收留给受控的下一步：
- *  - 两个可直接编辑的文件是需求与问题入口，正文永远归用户；
- *  - 程序只在自己的 state/items.json 里记录状态、尝试与指纹，不改写正文；
- *  - 生成方案时把验收标准、允许修改范围、验证清单、回滚方式写清楚；
- *  - 同一事项自动尝试上限 2 次，超了就停在 blocked，等人处理。
+ * 改进插件：项目问题卡片与 AI 使用复盘。
+ * 每个问题、每次复盘都独立落盘，面板只负责记录和展示。
  */
-import { createHash } from 'node:crypto'
-import { execFile } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 
 export const inject = ['webServer']
 
-const VERSION = '0.2.0'
-const MAX_ATTEMPTS = 2
-
-/** 从插件目录往上找 pnpm-workspace.yaml，用来定位工具脚本；找不到就返回 null。 */
-function findWorkspaceRoot(start) {
-  let dir = start
-  for (let i = 0; i < 6; i += 1) {
-    if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return null
+const VERSION = '0.3.6'
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024
+const MAX_IMAGES = 6
+const MAX_BODY_BYTES = 20 * 1024 * 1024
+const IMAGE_TYPES = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
 }
-
-const WORKSPACE_ROOT = findWorkspaceRoot(fileURLToPath(new URL('.', import.meta.url)))
-
-/**
- * 定位当前 profile 目录。
- * 注意：宿主进程里没有 DSH_PROFILE_DIR（那是 shell 环境），所以按"哪个 profile 装了本地插件"来找。
- */
-function findProfileDir() {
-  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
-  const profilesDir = join(home, 'profiles')
-  const candidates = new Set()
-  if (process.env.DSH_PROFILE) candidates.add(join(profilesDir, process.env.DSH_PROFILE))
-  try {
-    for (const name of readdirSync(profilesDir)) candidates.add(join(profilesDir, name))
-  } catch (_error) {
-    /* 没有 profiles 目录 */
-  }
-  for (const dir of candidates) {
-    try {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-      const names = Object.keys(pkg.dependencies || {})
-      if (names.some((name) => name.startsWith('@local/'))) return dir
-    } catch (_error) {
-      /* 跳过不合法候选 */
-    }
-  }
-  return null
-}
-const INPUTS = [
-  { source: 'requirement', file: '优化需求.md', template: requirementTemplate() },
-  { source: 'issue', file: '运行问题.md', template: issueTemplate() },
-]
-
-function requirementTemplate() {
-  return [
-    '# 优化需求',
-    '',
-    '每个需求用二级标题开头，正文写清目标与验收标准。程序只读取，不改写这个文件。',
-    '',
-    '## 示例：归档面板显示最近的失败项',
-    '',
-    '- 目标：状态页能看到最近 5 个失败文件',
-    '- 验收：连续运行两次，失败项不消失；修复后重跑能补上',
-    '- 允许修改范围：packages/plugin-archive',
-    '',
-  ].join('\n')
-}
-
-function issueTemplate() {
-  return [
-    '# 运行问题',
-    '',
-    '每个问题用二级标题开头，正文写现象、复现步骤和证据位置。',
-    '',
-    '## 示例：归档在锁定文件上反复失败',
-    '',
-    '- 现象：每次运行都有 1 条 EBUSY',
-    '- 复现：打开某文件不共享，运行归档',
-    '- 证据：archive/runs/<日期>/<runId>.json',
-    '',
-  ].join('\n')
-}
+const CARD_META_START = '<!-- pdsh-evolution-card\n'
+const CARD_META_END = '\n-->'
+const CARD_INFO_START = '<!-- pdsh-evolution-info -->'
+const CARD_INFO_END = '<!-- /pdsh-evolution-info -->'
+const CARD_IMAGES_START = '<!-- pdsh-evolution-screenshots -->'
 
 function resolveConfig(raw) {
   const cfg = raw && typeof raw === 'object' ? raw : {}
@@ -107,301 +38,467 @@ function layout(dataRoot) {
   return {
     dataRoot,
     root,
-    state: join(root, 'state', 'items.json'),
-    plans: join(root, 'plans'),
-    inputs: INPUTS.map((item) => ({ ...item, path: join(root, item.file) })),
+    settings: join(root, 'config.json'),
+    issues: join(root, 'issues'),
+    legacyState: join(root, 'state', 'items.json'),
   }
 }
 
-/** 稳定 ID：来源 + 标题，标题改了就是新条目，避免同一个 ID 对应不同需求。 */
-function idOf(source, title) {
-  return createHash('sha1').update(source + '|' + title.trim()).digest('hex').slice(0, 12)
-}
-
-function fingerprintOf(body) {
-  return createHash('sha1').update(String(body || '').replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 16)
-}
-
-/** 解析 markdown：每个 `## ` 标题是一节，标题前的内容忽略。 */
-function parseSections(text) {
-  const lines = String(text).split(/\r?\n/)
-  const sections = []
-  let current = null
-  for (const line of lines) {
-    const match = /^##\s+(.+?)\s*$/.exec(line)
-    if (match) {
-      current = { title: match[1], body: [] }
-      sections.push(current)
-      continue
-    }
-    if (current) current.body.push(line)
-  }
-  return sections.map((section) => ({ title: section.title, body: section.body.join('\n').trim() }))
-}
-
-async function readState(p) {
+async function readJson(path, fallback) {
   try {
-    const parsed = JSON.parse(await readFile(p.state, 'utf8'))
-    if (parsed && Array.isArray(parsed.items)) return parsed
-  } catch (_error) {
-    /* 首次运行 */
-  }
-  return { version: 1, items: [] }
-}
-
-async function writeState(p, state) {
-  await mkdir(join(p.root, 'state'), { recursive: true })
-  const tmp = p.state + '.tmp'
-  await writeFile(tmp, JSON.stringify(state, null, 2), 'utf8')
-  await rename(tmp, p.state)
-}
-
-async function ensureInputs(p) {
-  await mkdir(p.root, { recursive: true })
-  for (const input of p.inputs) {
-    try {
-      await readFile(input.path, 'utf8')
-    } catch (_error) {
-      await writeFile(input.path, input.template, 'utf8')
-    }
+    return JSON.parse(await readFile(path, 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return fallback
+    throw error
   }
 }
 
-async function scan(p) {
-  await ensureInputs(p)
-  const state = await readState(p)
-  const byId = new Map(state.items.map((item) => [item.id, item]))
-  const seen = new Set()
-  const added = []
-  const updated = []
+async function saveJson(path, value) {
+  await mkdir(dirname(path), { recursive: true })
+  const temp = path + '.tmp'
+  await writeFile(temp, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  await rename(temp, path)
+}
 
-  for (const input of p.inputs) {
-    const text = await readFile(input.path, 'utf8').catch(() => '')
-    for (const section of parseSections(text)) {
-      const id = idOf(input.source, section.title)
-      const fingerprint = fingerprintOf(section.body)
-      seen.add(id)
-      const existing = byId.get(id)
-      if (!existing) {
-        const item = {
-          id,
-          source: input.source,
-          title: section.title,
-          body: section.body,
-          fingerprint,
-          status: 'todo',
-          attempts: [],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }
-        byId.set(id, item)
-        added.push(item)
-        continue
-      }
-      if (existing.fingerprint !== fingerprint) {
-        existing.body = section.body
-        existing.fingerprint = fingerprint
-        existing.updatedAt = new Date().toISOString()
-        if (existing.status === 'done') existing.status = 'todo'
-        updated.push(existing)
-      }
-    }
+function markdownTime(value) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? String(value || '')
+    : date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function markdownAlt(value) {
+  return String(value || '截图').replace(/\\/g, '\\\\').replace(/\]/g, '\\]').replace(/\s+/g, ' ')
+}
+
+function renderCardMarkdown(card) {
+  const attachments = Array.isArray(card.attachments) ? card.attachments : []
+  const metadata = {
+    id: card.id,
+    area: card.area || '',
+    createdAt: card.createdAt,
+    updatedAt: card.updatedAt,
+    attachments,
+    ...(card.migratedFrom ? { migratedFrom: card.migratedFrom } : {}),
   }
-
-  for (const item of byId.values()) {
-    if (!seen.has(item.id) && item.status !== 'removed') {
-      item.status = 'removed'
-      item.updatedAt = new Date().toISOString()
-    }
-    if (seen.has(item.id) && item.status === 'removed') {
-      item.status = 'todo'
-      item.updatedAt = new Date().toISOString()
-    }
-  }
-
-  const next = { version: 1, items: [...byId.values()], scannedAt: new Date().toISOString() }
-  await writeState(p, next)
-  return { ok: true, items: next.items, added: added.length, updated: updated.length, total: next.items.length }
-}
-
-function planText(item, workspace, dataRoot) {
-  return [
-    `# 方案：${item.title}`,
+  const lines = [
+    '<!-- pdsh-evolution-card',
+    JSON.stringify(metadata, null, 2),
+    '-->',
     '',
-    `- 条目 ID：\`${item.id}\``,
-    `- 来源：${item.source === 'requirement' ? '优化需求.md' : '运行问题.md'}`,
-    `- 生成时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
-    `- 自动尝试上限：${MAX_ATTEMPTS} 次`,
+    '# ' + card.title,
     '',
-    '## 原文',
+    CARD_INFO_START,
+    '- 项目或板块：' + (card.area || ''),
+    '- 记录时间：' + markdownTime(card.createdAt),
+    CARD_INFO_END,
     '',
-    item.body || '（无正文）',
-    '',
-    '## 目标与验收',
-    '',
-    '- 目标：（待补充：用一句话写清改完之后的可见行为）',
-    '- 验收：（待补充：写成可以跑的检查，例如"连续运行两次无重复副本"）',
-    '',
-    '## 允许修改范围',
-    '',
-    '- 只允许改 `personal-workspace/packages/<目标插件>/`，不得改宿主、不得改本插件。',
-    '- 不得删除或跳过验收项；不得把失败状态改成成功。',
-    '',
-    '## 执行步骤（供编码执行器）',
-    '',
-    '1. 建隔离候选（避免宿主 HMR 在编辑中途重载半成品）：',
-    '',
-    '   ```powershell',
-    '   node tools/release/candidate.mjs create --workspace "' + String(workspace || '<workspace>') + '" --data "' + String(dataRoot || '<数据根>') + '" --package <包名> --id ' + item.id,
-    '   ```',
-    '',
-    '2. 只在候选目录里改，做满足验收的最小改动。',
-    '3. 应用回工作区：',
-    '',
-    '   ```powershell',
-    '   node tools/release/candidate.mjs apply --workspace "' + String(workspace || '<workspace>') + '" --data "' + String(dataRoot || '<数据根>') + '" --candidate <候选名>',
-    '   ```',
-    '',
-    '4. 跑确定性验证（包能否装、声明是否齐全、语法是否通过）：',
-    '',
-    '   ```powershell',
-    '   node tools/verify/verify.mjs --workspace "' + String(workspace || '<workspace>') + '"',
-    '   ```',
-    '',
-    '5. 跑端到端冒烟（四个插件的真实接口是否还认人）：',
-    '',
-    '   ```powershell',
-    '   node tools/verify/smoke.mjs --base $env:DSH_WEB_URL',
-    '   ```',
-    '',
-    '6. 在本面板点「记录成功/失败」，把验证输出与证据位置写进尝试记录。',
-    '',
-    '## 验证清单',
-    '',
-    '- [ ] 构建通过',
-    '- [ ] 相关测试通过',
-    '- [ ] 插件可装卸（装、停用、卸载各一次）',
-    '- [ ] 关键回归：其它三个插件仍可正常打开',
-    '',
-    '## 回滚',
-    '',
-    '- 代码：`node tools/recovery/recover.mjs restore --profile <profile> --data <data> --from <backupId>`',
-    '- 或直接用上一稳定版本的插件包覆盖安装。',
-    '- 回滚不得删除升级期间产生的用户文档与日报。',
-    '',
-    '## 结果记录',
-    '',
-    '（每次尝试后在这里追加：做了什么、验证输出、失败原因）',
-    '',
-  ].join('\n')
-}
-
-async function loadItem(p, id) {
-  const state = await readState(p)
-  return { state, item: state.items.find((entry) => entry.id === id) }
-}
-
-async function plan(p, id) {
-  const { state, item } = await loadItem(p, id)
-  if (!item) return { ok: false, error: 'item-not-found' }
-  await mkdir(p.plans, { recursive: true })
-  const path = join(p.plans, `${id}.md`)
-  await writeFile(path, planText(item, WORKSPACE_ROOT, p.dataRoot), 'utf8')
-  if (item.status === 'todo' || item.status === 'removed') item.status = 'planned'
-  item.planPath = path
-  item.updatedAt = new Date().toISOString()
-  await writeState(p, state)
-  return { ok: true, item, planPath: path }
-}
-
-/**
- * 生成发布记录：把当前 profile 状态固化成 manifest，并记进条目。
- * 只记录，不安装、不重启——安装动作由人（或受控执行器）显式执行。
- */
-async function release(p, id) {
-  const { state, item } = await loadItem(p, id)
-  if (!item) return { ok: false, error: 'item-not-found' }
-  if (item.attempts.filter((entry) => entry.outcome === 'success').length === 0) {
-    return { ok: false, error: 'no-successful-attempt' }
-  }
-  if (!WORKSPACE_ROOT) return { ok: false, error: 'workspace-not-found' }
-  const profile = findProfileDir()
-  if (!profile) return { ok: false, error: 'profile-not-found' }
-  const script = join(WORKSPACE_ROOT, 'tools', 'release', 'manifest.mjs')
-  if (!existsSync(script)) return { ok: false, error: 'manifest-script-missing' }
-
-  const run = await new Promise((resolvePromise) => {
-    execFile(
-      process.execPath,
-      [script, '--profile', profile, '--data', p.dataRoot],
-      { timeout: 60000, windowsHide: true, maxBuffer: 1024 * 1024 },
-      (error, stdout) => resolvePromise({ error, stdout: String(stdout || '') }),
+    card.body || '',
+  ]
+  if (attachments.length) {
+    lines.push(
+      '',
+      CARD_IMAGES_START,
+      '## 截图',
+      '',
+      ...attachments.map(attachment => `![${markdownAlt(attachment.name)}](images/${attachment.file})`),
     )
-  })
-  if (run.error) return { ok: false, error: 'manifest-failed', message: String(run.error.message || run.error) }
+  }
+  return lines.join('\n') + '\n'
+}
 
-  const manifestPath = join(p.dataRoot, 'release', 'manifest.json')
-  let manifest = null
+function parseCardMarkdown(text, id) {
+  const source = String(text || '').replace(/\r\n?/g, '\n')
+  if (!source.startsWith(CARD_META_START)) throw new Error('卡片元数据缺失')
+  const metadataEnd = source.indexOf(CARD_META_END, CARD_META_START.length)
+  if (metadataEnd < 0) throw new Error('卡片元数据不完整')
+  let metadata
   try {
-    manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    metadata = JSON.parse(source.slice(CARD_META_START.length, metadataEnd))
   } catch (_error) {
-    /* 没有发布记录时按 unknown 展示 */
+    throw new Error('卡片元数据格式不正确')
   }
-  const at = new Date().toISOString()
-  if (!Array.isArray(item.releases)) item.releases = []
-  item.releases.push({
-    at,
-    manifestPath,
-    host: manifest && manifest.host ? manifest.host.desktopVersion : 'unknown',
-    dataVersion: manifest && manifest.data ? manifest.data.version : null,
-    plugins: manifest && Array.isArray(manifest.plugins)
-      ? manifest.plugins.map((entry) => entry.name + '@' + (entry.version || '?'))
-      : [],
+  if (!metadata || typeof metadata !== 'object') throw new Error('卡片元数据格式不正确')
+
+  let content = source.slice(metadataEnd + CARD_META_END.length).trimStart()
+  const titleLine = /^# ([^\n]*)(?:\n|$)/.exec(content)
+  if (!titleLine || !titleLine[1].trim()) throw new Error('卡片标题缺失')
+  const title = titleLine[1].trim()
+  content = content.slice(titleLine[0].length).trimStart()
+
+  let info = ''
+  if (content.startsWith(CARD_INFO_START)) {
+    const infoEnd = content.indexOf(CARD_INFO_END)
+    if (infoEnd >= 0) {
+      info = content.slice(CARD_INFO_START.length, infoEnd)
+      content = content.slice(infoEnd + CARD_INFO_END.length).trimStart()
+    }
+  }
+  const imagesStart = content.indexOf(CARD_IMAGES_START)
+  const body = (imagesStart >= 0 ? content.slice(0, imagesStart) : content).trim()
+  const attachments = Array.isArray(metadata.attachments)
+    ? metadata.attachments
+      .filter(attachment => attachment && IMAGE_TYPES[attachment.mime] && typeof attachment.file === 'string')
+      .map(attachment => ({
+        id: cleanText(attachment.id, 80),
+        name: cleanFileName(attachment.name),
+        mime: attachment.mime,
+        size: Number(attachment.size) || 0,
+        file: cleanText(attachment.file, 120),
+      }))
+    : []
+
+  return {
+    id,
+    title,
+    body,
+    area: cleanText((/- 项目或板块：([^\n]*)/.exec(info) || [])[1] || metadata.area, 80),
+    attachments,
+    createdAt: String(metadata.createdAt || ''),
+    updatedAt: String(metadata.updatedAt || metadata.createdAt || ''),
+    ...(metadata.migratedFrom ? { migratedFrom: String(metadata.migratedFrom) } : {}),
+  }
+}
+
+async function writeCard(root, card) {
+  const path = cardPath(root, card.id)
+  await mkdir(dirname(path), { recursive: true })
+  const temp = path + '.tmp'
+  await writeFile(temp, renderCardMarkdown(card), 'utf8')
+  await rename(temp, path)
+}
+
+async function readCard(root, id) {
+  try {
+    return parseCardMarkdown(await readFile(cardPath(root, id), 'utf8'), id)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+
+  const legacy = await readJson(legacyCardPath(root, id), null)
+  if (!legacy) return null
+  if (legacy.id !== id) throw new Error('卡片格式不正确')
+  const card = {
+    id,
+    title: cleanText(legacy.title, 160) || '未命名问题',
+    body: cleanText(legacy.body, 6000),
+    area: cleanText(legacy.area, 80),
+    attachments: Array.isArray(legacy.attachments) ? legacy.attachments : [],
+    createdAt: String(legacy.createdAt || ''),
+    updatedAt: String(legacy.updatedAt || legacy.createdAt || ''),
+    ...(legacy.migratedFrom ? { migratedFrom: String(legacy.migratedFrom) } : {}),
+  }
+  try {
+    await writeCard(root, card)
+    await rm(legacyCardPath(root, id), { force: true })
+  } catch (_error) {}
+  return card
+}
+
+function cleanText(value, limit) {
+  return String(value || '').trim().slice(0, limit)
+}
+
+function cleanFileName(value) {
+  return cleanText(value, 160)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
+    .replace(/\s+/g, ' ')
+    || '截图'
+}
+
+function cardPath(root, id) {
+  return join(root, id, 'card.md')
+}
+
+function legacyCardPath(root, id) {
+  return join(root, id, 'card.json')
+}
+
+function attachmentUrl(itemId, file) {
+  return '/evolution/asset?item=' + encodeURIComponent(itemId) + '&file=' + encodeURIComponent(file)
+}
+
+function publicAttachment(itemId, attachment) {
+  return { ...attachment, url: attachmentUrl(itemId, attachment.file) }
+}
+
+async function readCards(root) {
+  let entries = []
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch (error) {
+    if (error.code === 'ENOENT') return { items: [], errors: [] }
+    throw error
+  }
+  const items = []
+  const errors = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    try {
+      const card = await readCard(root, entry.name)
+      if (!card) throw new Error('卡片格式不正确')
+      items.push({
+        ...card,
+        attachments: Array.isArray(card.attachments)
+          ? card.attachments.map(attachment => publicAttachment(card.id, attachment))
+          : [],
+      })
+    } catch (error) {
+      errors.push({ id: entry.name, error: String(error.message || error) })
+    }
+  }
+  items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+  return { items, errors }
+}
+
+async function migrateLegacy(p, root) {
+  let state
+  try {
+    state = await readJson(p.legacyState, null)
+  } catch (_error) {
+    return
+  }
+  if (!state || !Array.isArray(state.items)) return
+  await mkdir(root, { recursive: true })
+  for (const item of state.items) {
+    if (!item || item.status === 'removed' || typeof item.id !== 'string' || !item.id.trim()) continue
+    const target = cardPath(root, item.id)
+    if (existsSync(target) || existsSync(legacyCardPath(root, item.id))) continue
+    const card = {
+      id: item.id,
+      title: cleanText(item.title, 160) || '未命名问题',
+      body: cleanText(item.body, 6000),
+      area: cleanText(item.area, 80),
+      attachments: [],
+      createdAt: item.createdAt || item.updatedAt || new Date().toISOString(),
+      updatedAt: item.updatedAt || item.createdAt || new Date().toISOString(),
+      migratedFrom: 'state/items.json',
+    }
+    await writeCard(root, card)
+  }
+  await rename(p.legacyState, join(dirname(p.legacyState), 'items.migrated.json')).catch(() => {})
+}
+
+function decodeImages(images) {
+  if (!Array.isArray(images) || !images.length) return []
+  if (images.length > MAX_IMAGES) throw new Error(`一次最多添加 ${MAX_IMAGES} 张截图`)
+  return images.map(image => {
+    const mime = cleanText(image && image.mime, 40).toLowerCase()
+    const extension = IMAGE_TYPES[mime]
+    if (!extension) throw new Error('只支持 PNG、JPEG、WebP 或 GIF 图片')
+    const raw = String((image && image.data) || '').replace(/^data:[^;]+;base64,/, '')
+    let buffer
+    try {
+      buffer = Buffer.from(raw, 'base64')
+    } catch (_error) {
+      throw new Error('截图数据不正确')
+    }
+    if (!buffer.length) throw new Error('截图内容为空')
+    if (buffer.length > MAX_IMAGE_BYTES) throw new Error('单张截图不能超过 6 MB')
+    return {
+      id: randomBytes(5).toString('hex'),
+      name: cleanFileName(image.name),
+      mime,
+      size: buffer.length,
+      file: randomBytes(6).toString('hex') + '.' + extension,
+      buffer,
+    }
   })
-  item.releasedAt = at
-  item.updatedAt = at
-  await writeState(p, state)
-  return { ok: true, item, manifestPath, manifest }
 }
 
-async function attempt(p, id, outcome, note) {
-  if (outcome !== 'success' && outcome !== 'failure') return { ok: false, error: 'bad-outcome' }
-  const { state, item } = await loadItem(p, id)
-  if (!item) return { ok: false, error: 'item-not-found' }
-  if (item.status === 'done') return { ok: false, error: 'already-done' }
-  const failures = item.attempts.filter((entry) => entry.outcome === 'failure').length
-  if (failures >= MAX_ATTEMPTS && outcome === 'failure') {
-    item.status = 'blocked'
-    item.updatedAt = new Date().toISOString()
-    await writeState(p, state)
-    return { ok: false, error: 'attempts-exhausted', item }
+async function saveIssue(root, p, body) {
+  const action = body.action || 'save'
+  if (action === 'remove') {
+    const id = cleanText(body.id, 80)
+    if (!id) throw new Error('问题卡片不存在')
+    await rm(join(root, id), { recursive: true, force: true })
+    return { ok: true }
   }
-  item.attempts.push({ at: new Date().toISOString(), outcome, note: String(note || '').slice(0, 1000) })
-  if (outcome === 'success') item.status = 'done'
-  else if (failures + 1 >= MAX_ATTEMPTS) item.status = 'blocked'
-  else item.status = 'attempting'
-  item.updatedAt = new Date().toISOString()
-  await writeState(p, state)
-  return { ok: true, item }
+  if (action !== 'save' && action !== 'create' && action !== 'edit') throw new Error('无效操作')
+
+  const title = cleanText(body.title, 160).replace(/\s+/g, ' ')
+  if (!title) throw new Error('请填写问题标题')
+  const requestId = cleanText(body.id, 80)
+  const editing = action !== 'create' && Boolean(requestId)
+  const existing = editing ? await readCard(root, requestId) : null
+  if (editing && !existing) throw new Error('问题卡片不存在')
+
+  const id = existing ? existing.id : randomBytes(8).toString('hex')
+  const folder = join(root, id)
+  const images = decodeImages(body.images)
+  const keep = Array.isArray(body.keepAttachments) ? new Set(body.keepAttachments.map(String)) : null
+  const previous = Array.isArray(existing?.attachments) ? existing.attachments : []
+  const retained = keep ? previous.filter(attachment => keep.has(attachment.id)) : previous
+  const removed = previous.filter(attachment => !retained.includes(attachment))
+
+  await mkdir(join(folder, 'images'), { recursive: true })
+  const stored = []
+  try {
+    for (const image of images) {
+      await writeFile(join(folder, 'images', image.file), image.buffer)
+      stored.push({
+        id: image.id,
+        name: image.name,
+        mime: image.mime,
+        size: image.size,
+        file: image.file,
+      })
+    }
+    const now = new Date().toISOString()
+    const card = {
+      id,
+      title,
+      body: cleanText(body.body, 6000),
+      area: cleanText(body.area, 80),
+      attachments: [...retained, ...stored],
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    }
+    await writeCard(root, card)
+    await rm(legacyCardPath(root, id), { force: true })
+    for (const attachment of removed) {
+      await rm(join(folder, 'images', attachment.file), { force: true }).catch(() => {})
+    }
+    return { ok: true, item: { ...card, attachments: card.attachments.map(attachment => publicAttachment(id, attachment)) } }
+  } catch (error) {
+    for (const image of stored) await rm(join(folder, 'images', image.file), { force: true }).catch(() => {})
+    if (!editing) await rm(folder, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
 }
 
-async function status(p) {
-  const state = await readState(p)
-  const counts = { todo: 0, planned: 0, attempting: 0, blocked: 0, done: 0, removed: 0 }
-  for (const item of state.items) counts[item.status] = (counts[item.status] || 0) + 1
+async function status(p, root) {
+  const { items, errors } = await readCards(root)
   return {
     ok: true,
     version: VERSION,
-    dataRoot: p.dataRoot,
-    root: p.root,
-    inputs: p.inputs.map((input) => ({ file: input.file, path: input.path })),
-    counts,
-    items: state.items
-      .filter((item) => item.status !== 'removed')
-      .sort((a, b) => (a.status === 'blocked' ? -1 : 0) - (b.status === 'blocked' ? -1 : 0)),
-    maxAttempts: MAX_ATTEMPTS,
-    scannedAt: state.scannedAt || null,
-    executor: 'not-implemented',
+    issueRoot: root,
+    items,
+    errors,
+  }
+}
+
+async function exportIssues(p, root) {
+  const { items } = await readCards(root)
+  if (!items.length) return { ok: false, error: '暂无可导出的问题卡片' }
+  const text = [
+    '# 项目问题清单',
+    '',
+    ...items.flatMap((item, index) => {
+      const images = (item.attachments || []).map(attachment =>
+        `![${markdownAlt(attachment.name)}](${item.id}/images/${attachment.file})`)
+      return [
+        `## ${index + 1}. ${item.title}`,
+        '',
+        item.area ? `所属项目或板块：${item.area}` : '',
+        item.createdAt ? `记录时间：${new Date(item.createdAt).toLocaleString('zh-CN', { hour12: false })}` : '',
+        '',
+        item.body || '（无补充描述）',
+        ...(images.length ? ['', ...images] : []),
+        '',
+      ]
+    }),
+  ].join('\n')
+  await mkdir(p.root, { recursive: true })
+  const path = join(p.root, '项目问题清单.md')
+  await writeFile(path, text)
+  return { ok: true, path, count: items.length }
+}
+
+function configuredPath(value, fallback) {
+  const input = String(value || '').trim()
+  if (!input) return fallback
+  const expanded = input === '~'
+    ? homedir()
+    : input.startsWith('~/')
+      ? join(homedir(), input.slice(2))
+      : input
+  if (!isAbsolute(expanded)) throw new Error('请填写保存位置的绝对路径')
+  return resolve(expanded)
+}
+
+async function issueRoot(p) {
+  try {
+    const config = await readJson(p.settings, {})
+    return configuredPath(config.issueRoot, p.issues)
+  } catch (_error) {
+    return p.issues
+  }
+}
+
+function nestedPath(from, to) {
+  const inside = (parent, child) => {
+    const rel = relative(parent, child)
+    return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel)
+  }
+  return inside(from, to) || inside(to, from)
+}
+
+async function moveIssueRoot(from, to) {
+  if (from === to) return 0
+  if (nestedPath(from, to)) throw new Error('新保存位置不能位于原目录内部，或包含原目录')
+  await mkdir(to, { recursive: true })
+  const probe = join(to, '.pdsh-evolution-write-' + randomBytes(4).toString('hex'))
+  try {
+    await writeFile(probe, '')
+    await rm(probe, { force: true })
+  } catch (_error) {
+    throw new Error('无法写入问题卡片保存位置：' + to)
+  }
+
+  let entries = []
+  try {
+    entries = (await readdir(from, { withFileTypes: true }))
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort()
+  } catch (error) {
+    if (error.code === 'ENOENT') return 0
+    throw error
+  }
+  if (!entries.length) return 0
+
+  for (const name of entries) {
+    try {
+      await readdir(join(to, name))
+      throw new Error('目标目录已有同名问题卡片：' + name)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  }
+
+  const moved = []
+  try {
+    for (const name of entries) {
+      await rename(join(from, name), join(to, name))
+      moved.push(name)
+    }
+  } catch (error) {
+    for (const name of moved.reverse()) {
+      await rename(join(to, name), join(from, name)).catch(() => {})
+    }
+    if (error.code === 'EXDEV') throw new Error('问题卡片保存位置需与当前目录位于同一磁盘')
+    throw error
+  }
+  return moved.length
+}
+
+async function setIssueRoot(p, value) {
+  const from = await issueRoot(p)
+  const input = String(value || '').trim()
+  const to = input ? configuredPath(input, '') : p.issues
+  if (from === to) return { root: to, moved: 0 }
+  const moved = await moveIssueRoot(from, to)
+  try {
+    const config = await readJson(p.settings, {})
+    const next = { ...config }
+    if (to === p.issues) delete next.issueRoot
+    else next.issueRoot = to
+    await saveJson(p.settings, next)
+    return { root: to, moved }
+  } catch (error) {
+    await moveIssueRoot(to, from).catch(() => {})
+    throw error
   }
 }
 
@@ -419,8 +516,21 @@ function send(res, code, body) {
 
 async function readBody(req) {
   const chunks = []
-  for await (const chunk of req) chunks.push(chunk)
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) {
+      const error = new Error('请求内容过大')
+      error.statusCode = 413
+      throw error
+    }
+    chunks.push(chunk)
+  }
   return Buffer.concat(chunks).toString('utf8').trim()
+}
+
+function routeError(res, error) {
+  send(res, error.statusCode || 500, { ok: false, error: String((error && error.message) || error) })
 }
 
 /**
@@ -430,8 +540,17 @@ async function readBody(req) {
 export function apply(ctx, rawConfig) {
   const cfg = resolveConfig(rawConfig)
   const p = layout(cfg.dataRoot)
-
-  ensureInputs(p).catch(() => {})
+  let queue = Promise.resolve()
+  const mutate = action => {
+    const result = queue.then(action)
+    queue = result.catch(() => {})
+    return result
+  }
+  const resolveRoot = async () => {
+    const root = await issueRoot(p)
+    await migrateLegacy(p, root)
+    return root
+  }
 
   const route = (path, handler) => ctx.effect(
     () => ctx.webServer.register({ kind: 'exact', path, handler }),
@@ -441,98 +560,72 @@ export function apply(ctx, rawConfig) {
   route('/evolution/status', async (req, res) => {
     if (req.method === 'OPTIONS') return send(res, 204, {})
     try {
-      send(res, 200, await status(p))
+      const root = await resolveRoot()
+      send(res, 200, await status(p, root))
     } catch (error) {
-      send(res, 500, { ok: false, error: String((error && error.message) || error) })
+      routeError(res, error)
     }
   })
 
-  route('/evolution/scan', async (req, res) => {
+  route('/evolution/item', async (req, res) => {
     if (req.method === 'OPTIONS') return send(res, 204, {})
     if (req.method !== 'POST') return send(res, 405, { ok: false })
     try {
-      send(res, 200, await scan(p))
+      const root = await resolveRoot()
+      const body = JSON.parse(await readBody(req) || '{}')
+      send(res, 200, await mutate(() => saveIssue(root, p, body)))
     } catch (error) {
-      send(res, 500, { ok: false, error: String((error && error.message) || error) })
+      routeError(res, error)
     }
   })
 
-  route('/evolution/plan', async (req, res) => {
+  route('/evolution/config', async (req, res) => {
     if (req.method === 'OPTIONS') return send(res, 204, {})
     if (req.method !== 'POST') return send(res, 405, { ok: false })
-    const body = await readBody(req)
-    let parsed = {}
     try {
-      parsed = body ? JSON.parse(body) : {}
-    } catch (_error) {
-      return send(res, 400, { ok: false, error: 'bad-json' })
-    }
-    try {
-      send(res, 200, await plan(p, String(parsed.id || '')))
+      const body = JSON.parse(await readBody(req) || '{}')
+      send(res, 200, await mutate(async () => {
+        const configured = await setIssueRoot(p, body.issueRoot)
+        return status(p, configured.root)
+      }))
     } catch (error) {
-      send(res, 500, { ok: false, error: String((error && error.message) || error) })
+      routeError(res, error)
     }
   })
 
-  route('/evolution/attempt', async (req, res) => {
+  route('/evolution/export', async (req, res) => {
     if (req.method === 'OPTIONS') return send(res, 204, {})
     if (req.method !== 'POST') return send(res, 405, { ok: false })
-    const body = await readBody(req)
-    let parsed = {}
     try {
-      parsed = body ? JSON.parse(body) : {}
-    } catch (_error) {
-      return send(res, 400, { ok: false, error: 'bad-json' })
-    }
-    try {
-      send(res, 200, await attempt(p, String(parsed.id || ''), String(parsed.outcome || ''), parsed.note))
+      const root = await resolveRoot()
+      send(res, 200, await mutate(() => exportIssues(p, root)))
     } catch (error) {
-      send(res, 500, { ok: false, error: String((error && error.message) || error) })
+      routeError(res, error)
     }
   })
 
-  // 确定性验证：装得上、声明齐全、语法过、资源在。放在方案与尝试之间当客观门槛。
-  route('/evolution/verify', async (req, res) => {
-    if (req.method === 'OPTIONS') return send(res, 204, {})
-    if (req.method !== 'POST') return send(res, 405, { ok: false })
-    if (!WORKSPACE_ROOT) return send(res, 200, { ok: false, error: 'workspace-not-found' })
-    const script = join(WORKSPACE_ROOT, 'tools', 'verify', 'verify.mjs')
-    if (!existsSync(script)) return send(res, 200, { ok: false, error: 'verify-script-missing', path: script })
-    execFile(
-      process.execPath,
-      [script, '--workspace', WORKSPACE_ROOT, '--json'],
-      { timeout: 120000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
-      (error, stdout) => {
-        try {
-          const parsed = JSON.parse(String(stdout || ''))
-          send(res, 200, parsed)
-        } catch (_ignored) {
-          send(res, 200, {
-            ok: false,
-            error: 'verify-failed',
-            message: String((error && error.message) || 'no output'),
-            raw: String(stdout || '').slice(0, 400),
-          })
-        }
-      },
-    )
-  })
-
-  // 发布记录：只在已有成功尝试后允许，生成 manifest 并写进条目；不安装、不重启。
-  route('/evolution/release', async (req, res) => {
-    if (req.method === 'OPTIONS') return send(res, 204, {})
-    if (req.method !== 'POST') return send(res, 405, { ok: false })
-    const body = await readBody(req)
-    let parsed = {}
+  route('/evolution/asset', async (req, res) => {
+    if (req.method !== 'GET') return send(res, 405, { ok: false })
     try {
-      parsed = body ? JSON.parse(body) : {}
-    } catch (_error) {
-      return send(res, 400, { ok: false, error: 'bad-json' })
-    }
-    try {
-      send(res, 200, await release(p, String(parsed.id || '')))
+      const root = await resolveRoot()
+      const url = new URL(req.url, 'http://local')
+      const id = url.searchParams.get('item') || ''
+      const file = url.searchParams.get('file') || ''
+      const card = await readCard(root, id)
+      const attachment = card?.attachments?.find(entry => entry.file === file)
+      if (!attachment || extname(file) !== '.' + IMAGE_TYPES[attachment.mime]) {
+        return send(res, 404, { ok: false, error: '截图不存在' })
+      }
+      const buffer = await readFile(join(root, id, 'images', file))
+      res.writeHead(200, {
+        'access-control-allow-origin': '*',
+        'content-type': attachment.mime,
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+      })
+      res.end(buffer)
     } catch (error) {
-      send(res, 500, { ok: false, error: String((error && error.message) || error) })
+      routeError(res, error)
     }
   })
 }

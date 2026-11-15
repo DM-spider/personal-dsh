@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Self-evolution",
-    "description": "Reads the improvement-request and runtime-issue files, tracks item state, attempts, and fingerprints, and produces an acceptance-ready plan without editing code or publishing on its own."
+    "title": "Improvement",
+    "description": "Review AI collaboration and keep project issues with screenshots as individual cards"
   }
 }

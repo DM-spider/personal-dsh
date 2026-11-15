@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 const args = process.argv.slice(2)
 const arg = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
 const root = fileURLToPath(new URL('../../', import.meta.url))
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const require = createRequire(import.meta.url)
 const dependencies = createRequire(resolve(arg('--deps', root), 'package.json'))
 const { chromium } = require('playwright')
@@ -32,7 +33,7 @@ const server = createServer(async (req, res) => {
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
-const output = resolve(arg('--output', '.fixtures/report-shots'))
+const output = resolve(repoRoot, arg('--output', '.fixtures/report-shots'))
 await mkdir(output, { recursive: true })
 
 const now = Date.now()

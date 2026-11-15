@@ -134,7 +134,7 @@ export function mergeSessionEntries(entries, makeEntry) {
 }
 
 /** Local WorkBuddy transcript reader, so a collector's own WorkBuddy chats also enter reports. */
-export async function collectWorkBuddyRange(root, start, end) {
+export async function collectWorkBuddyRange(root, start, end, { humanOnly = false } = {}) {
   const sessions = [], errors = [], queue = [root]
   while (queue.length) {
     const dir = queue.pop()
@@ -143,7 +143,7 @@ export async function collectWorkBuddyRange(root, start, end) {
     for (const item of entries) {
       if (item.isSymbolicLink()) continue
       const file = join(dir, item.name)
-      if (item.isDirectory()) { queue.push(file); continue }
+      if (item.isDirectory()) { if (!humanOnly || item.name !== 'subagents') queue.push(file); continue }
       if (!item.name.endsWith('.jsonl')) continue
       try {
         const lines = (await readFile(file, 'utf8')).split('\n'); lines.pop()

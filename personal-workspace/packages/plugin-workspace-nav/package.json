@@ -1,9 +1,9 @@
 {
   "name": "@local/plugin-workspace-nav",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
-  "description": "Sidebar footer PDSH group: each panel plugin registers its own entry",
+  "description": "PDSH panel launcher in the sidebar footer",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

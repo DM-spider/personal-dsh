@@ -17,7 +17,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
 import { access, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectClaudeRange } from './claude-source.js'
 import { collectCodexRange } from './codex-source.js'
@@ -25,10 +25,11 @@ import { containsPath, localProjectResolver, matchProject, migrateProjects, norm
 import { DEFAULT_CRONS, parseCron, nextCronAt, normalizeSchedules, runDueTasks } from './report-schedule.js'
 import { archiveRootOf, collectArchiveRange, collectWorkBuddyRange, mergeSessionEntries } from './sync-source.js'
 import { refreshArchive } from './sync-git.js'
+import { registerInteractionReview } from './interaction-review.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.8.0'
+const VERSION = '0.9.3'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 
@@ -700,6 +701,7 @@ function sessionEntry(input, turns) {
     title: input.title || '',
     cwd: input.cwd || '',
     archived: Boolean(input.archived),
+    interactionOrigin: input.interactionOrigin || (input.origin === 'subagent' || Number(input.delegationDepth) > 0 ? 'agent' : input.archived ? 'unknown' : 'human'),
     archivePaths: input.archivePaths || [],
     project: input.project,
     projectPath: input.projectPath,
@@ -722,10 +724,11 @@ function titleOf(events) {
 }
 
 /** 扫描所有启用的来源，仅保留当前类型项目目录内的会话。 */
-async function collectSessions(ctx, cfg, range, scope) {
+async function collectSessions(ctx, cfg, range, scope, { allProjects = false } = {}) {
   const sessions = []
+  const agentSessionIds = new Set()
   const report = { files: {}, unreadable: [], errors: [], excluded: 0, devices: [] }
-  const roots = cfg.projectRoots[scope]
+  const roots = allProjects ? null : cfg.projectRoots[scope]
   const recordedDevices = new Set()
   const syncSources = cfg.sources.filter(source => source.kind === 'sync')
   const readArchive = async (path, options) => {
@@ -796,6 +799,7 @@ async function collectSessions(ctx, cfg, range, scope) {
     }
   }
   const keep = (entry, projects = cfg.projects) => {
+    if (allProjects) return assignDetected(entry, entry.projectName || entry.project || baseName(entry.cwd || '') || '未命名项目')
     if (roots) {
       const name = resolveLocal(entry.cwd)
       if (name) return assignDetected(entry, name)
@@ -820,9 +824,9 @@ async function collectSessions(ctx, cfg, range, scope) {
   const hasLegacyScope = legacyProjects.some(project => project.scope === scope)
   const sources = cfg.sources.filter(source => source.enabled && (roots
     ? localResolvers.length && source.kind !== 'sync'
-    : source.kind !== 'sync' || hasLegacyScope))
+    : allProjects || source.kind !== 'sync' || hasLegacyScope))
   const archives = sources.filter(source => source.kind === 'sync').map(source => source.path)
-  for (const project of legacyProjects.filter(project => project.scope === scope)) for (const path of project.paths) {
+  for (const project of legacyProjects.filter(project => !allProjects && project.scope === scope)) for (const path of project.paths) {
     if (!isAbsolute(path) || archives.some(root => containsPath(root, path))) continue
     try {
       const root = await archiveRootOf(path)
@@ -832,7 +836,7 @@ async function collectSessions(ctx, cfg, range, scope) {
     } catch (error) { report.errors.push({ source: 'sync', message: path + '：' + error.message }) }
   }
   const archiveProjects = roots ? [] : cfg.projects.filter(project => project.archivePath)
-  for (const project of archiveProjects.filter(project => project.scope === scope)) {
+  for (const project of archiveProjects.filter(project => !allProjects && project.scope === scope)) {
     try {
       const out = await readArchive(project.archivePath, { projectOnly: true })
       keepEventSessions(out.sessions, archiveProjects)
@@ -842,7 +846,7 @@ async function collectSessions(ctx, cfg, range, scope) {
   const scannedArchives = new Set()
   for (const source of sources) {
     if (source.kind === 'workbuddy') {
-      const out = await collectWorkBuddyRange(source.path, range.start, range.end)
+      const out = await collectWorkBuddyRange(source.path, range.start, range.end, { humanOnly: allProjects })
       keepEventSessions(out.sessions)
       report.unreadable.push(...out.errors.map(item => ({ source: 'workbuddy', ...item })))
       report.files.workbuddy = out.sessions.length
@@ -853,7 +857,7 @@ async function collectSessions(ctx, cfg, range, scope) {
         const repository = source.repository || await archiveRootOf(source.path) || source.path
         if (scannedArchives.has(source.path)) continue
         scannedArchives.add(source.path)
-        if (!refreshedArchives.has(repository) && existsSync(join(repository, '.git'))) {
+        if (!allProjects && !refreshedArchives.has(repository) && existsSync(join(repository, '.git'))) {
           refreshedArchives.add(repository)
           try { await refreshArchive(repository) } catch (error) {
             report.errors.push({ source: 'sync', message: '拉取失败，读取已有档案：' + error.message })
@@ -877,9 +881,13 @@ async function collectSessions(ctx, cfg, range, scope) {
       for (const { header } of records) {
         const id = header?.id
         if (!id) continue
+        if (allProjects && (header.origin === 'subagent' || Number(header.delegationDepth) > 0)) {
+          agentSessionIds.add(id)
+          continue
+        }
         const cwd = header.cwd || ''
         const name = roots && cwd ? resolveLocal(cwd) : null
-        const matches = !cwd || (roots ? name : matchProject(cwd, cfg.projects, scope).matched)
+        const matches = allProjects || !cwd || (roots ? name : matchProject(cwd, cfg.projects, scope).matched)
         if (!matches) {
           report.excluded += 1
           continue
@@ -904,7 +912,7 @@ async function collectSessions(ctx, cfg, range, scope) {
         const turns = buildDshTurns(events, range)
         if (turns.length === 0) continue
         const title = titleOf(events) || (turns[0].requests[0] ? clip(turns[0].requests[0].text, 40) : '会话 ' + String(id).slice(-6))
-        const entry = sessionEntry({ id, title, cwd: sessionCwd }, turns)
+        const entry = sessionEntry({ ...header, id, title, cwd: sessionCwd }, turns)
         if (name ? assignDetected(entry, name) : keep(entry)) sessions.push(entry)
       }
       continue
@@ -912,7 +920,7 @@ async function collectSessions(ctx, cfg, range, scope) {
 
     if (source.kind === 'codex' || source.kind === 'claude') {
       const collect = source.kind === 'codex' ? collectCodexRange : collectClaudeRange
-      const out = await collect({ root: source.path, start: range.start, end: range.end })
+      const out = await collect({ root: source.path, start: range.start, end: range.end, humanOnly: allProjects })
       report.files[source.kind] = (report.files[source.kind] || 0) + (out.files || 0)
       for (const session of out.sessions) {
         const entry = sessionEntry(session, mergeContinuations(session.turns))
@@ -922,7 +930,7 @@ async function collectSessions(ctx, cfg, range, scope) {
     }
   }
 
-  const merged = mergeSessionEntries(sessions, sessionEntry)
+  const merged = mergeSessionEntries(sessions, sessionEntry).filter(entry => !allProjects || (entry.interactionOrigin !== 'agent' && !agentSessionIds.has(entry.id)))
   report.counts = { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }
   report.projects = Object.create(null)
   for (const entry of merged) {
@@ -2148,6 +2156,12 @@ export function apply(ctx, rawConfig) {
     maxSessions: Number.isFinite(config.maxSessions) && config.maxSessions > 0 ? Math.max(1, Math.floor(config.maxSessions)) : MAX_SESSIONS,
     running: false,
   }
+
+  registerInteractionReview(rt, {
+    loadSources: () => loadConfig(rt),
+    collect: (cfg, range) => collectSessions(ctx, cfg, range, 'work', { allProjects: true }),
+    model: (system, input) => callModelWithRetry(rt, system, input, 8000),
+  })
 
   ctx.effect(() => {
     let alive = true

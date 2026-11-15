@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "工作台导航",
-    "description": "侧栏脚部的 PDSH 分组；展开后列出各面板插件注册的入口。"
+    "title": "PDSH 入口",
+    "description": "侧栏脚部的 PDSH 入口；点击后在入口上方或右侧浮出各面板插件注册的入口。"
   }
 }

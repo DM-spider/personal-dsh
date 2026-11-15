@@ -10,7 +10,7 @@ test('real config and status routes isolate task settings and reject invalid cro
   const dir = await mkdtemp(join(tmpdir(), 'dsh-report-cron-test-'))
   try {
     const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
-    for (const file of ['index.js','project-scope.js','report-schedule.js','codex-source.js','claude-source.js','sync-source.js','sync-git.js']) await copyFile(join(source,file),join(dir,file))
+    for (const file of ['index.js','interaction-review.js','project-scope.js','report-schedule.js','codex-source.js','claude-source.js','sync-source.js','sync-git.js']) await copyFile(join(source,file),join(dir,file))
     await writeFile(join(dir,'package.json'), '{"type":"module"}')
     await mkdir(join(dir,'.report'))
     const blockedSource = join(dir, 'not-a-directory')
@@ -22,7 +22,7 @@ test('real config and status routes isolate task settings and reject invalid cro
     apply({
       sessionQuery: { listSessions: async()=>{dshScans++;return []} },
       webServer: { register: definition=>{ routes.set(definition.path,definition.handler);return ()=>{} } },
-      effect(setup, name) { if(name!=='daily-report.scheduler')setup() },
+      effect(setup, name) { if(!name.endsWith('.scheduler'))setup() },
     }, {dataRoot:join(dir,'data'),root:join(dir,'reports')})
     const request = async (url, body) => {
       const req=Readable.from(body===undefined?[]:[Buffer.from(JSON.stringify(body))])

@@ -13,7 +13,7 @@ import { collectCodexRange } from '../../packages/plugin-daily-report/codex-sour
 import { apply as applyArchive } from '../../packages/plugin-archive/index.js'
 import { parseCron, cronMatches, nextCronAt } from '../../packages/plugin-archive/cron.js'
 
-const fixtures = resolve('.fixtures/session-sync-tests')
+const fixtures = fileURLToPath(new URL('../../../.fixtures/session-sync-tests', import.meta.url))
 async function scratch(fn) {
   await mkdir(fixtures, { recursive: true })
   const dir = await mkdtemp(join(fixtures, 'case-'))
@@ -287,14 +287,14 @@ test('report reads Git archive, preserves work/study project selection and dedup
   assert.equal((await runOnce(uploader)).ok, true)
   const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
   const reportDir = join(dir, 'report-plugin'); await mkdir(join(reportDir, '.report'), { recursive: true })
-  for (const file of ['index.js', 'package.json', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
+  for (const file of ['index.js', 'interaction-review.js', 'package.json', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
   await writeFile(join(reportDir, '.report', 'config.json'), JSON.stringify({
     sources: [{ kind: 'dsh', enabled: true }, { kind: 'sync', path: c, enabled: true }], outputs: [join(dir, 'reports')],
     projects: [{ name: '项目甲', path: header.cwd, scope: 'work' }, { name: '项目乙', path: join(projectRoot, '项目乙'), scope: 'study' }], migrated: true, scopesMigrated: true,
   }))
   const { apply: reportApply } = await import(pathToFileURL(join(reportDir, 'index.js')).href)
   const routes = new Map()
-  reportApply({ sessionQuery: query, webServer: { register: d => { routes.set(d.path, d.handler); return () => {} } }, effect: (setup, name) => { if (name !== 'daily-report.scheduler') setup() } }, { root: join(dir, 'reports'), dataRoot: join(dir, 'data') })
+  reportApply({ sessionQuery: query, webServer: { register: d => { routes.set(d.path, d.handler); return () => {} } }, effect: (setup, name) => { if (!name.endsWith('.scheduler')) setup() } }, { root: join(dir, 'reports'), dataRoot: join(dir, 'data') })
   const invoke = async scope => {
     const req = Readable.from([Buffer.from(JSON.stringify({ scope, period: 'daily' }))]); req.method = 'POST'
     let result
@@ -378,7 +378,7 @@ test('reports combine manually mapped Windows and Mac paths under one project na
   await git(a, ['add', '.']); await git(a, ['commit', '-m', 'fixture archives']); await git(a, ['push'])
   const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
   const reportDir = join(dir, 'report-plugin'); await mkdir(join(reportDir, '.report'), { recursive: true })
-  for (const file of ['index.js', 'package.json', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
+  for (const file of ['index.js', 'interaction-review.js', 'package.json', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
   const projects = [
     { name: '漏损智能体', scope: 'work', paths: ['D:\\WorkingSet\\深水工作\\water-loss-agent', '/Users/remote/shenshui/water-loss-agent'] },
     { name: '学习笔记', scope: 'study', paths: ['D:\\WorkingSet\\学习\\notes'] },
@@ -402,7 +402,7 @@ test('reports combine manually mapped Windows and Mac paths under one project na
     },
   },
     webServer: { register: definition => { routes.set(definition.path, definition.handler); return () => {} } },
-    effect: (setup, name) => { if (name !== 'daily-report.scheduler') setup() },
+    effect: (setup, name) => { if (!name.endsWith('.scheduler')) setup() },
   }, { root: join(dir, 'reports'), dataRoot: join(dir, 'data'), maxSessions: 4 })
   const invoke = async (path, body) => {
     const request = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : [])

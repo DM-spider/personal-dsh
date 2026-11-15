@@ -80,20 +80,17 @@ async function main() {
   record('报告 · /annotations weekly', annotationsOk,
     annotationsOk ? 'items=' + annotations.json.items.length + ' draft=' + ((annotations.json.draft && annotations.json.draft.name) || '无') : 'HTTP ' + annotations.status + ' ' + annotations.text.slice(0, 120))
 
-  // 4) 自进化：状态接口
+  // 4) 改进：状态接口
   const evolution = await call('GET', '/evolution/status')
   const evolutionOk = evolution.status === 200 && evolution.json && evolution.json.ok === true && Array.isArray(evolution.json.items)
-  record('自进化 · /status', evolutionOk, evolutionOk ? 'items=' + evolution.json.items.length : 'HTTP ' + evolution.status)
+  record('改进 · /status', evolutionOk, evolutionOk ? 'items=' + evolution.json.items.length : 'HTTP ' + evolution.status)
 
-  // 5) 自进化：确定性验证必须全过
-  const verify = await call('POST', '/evolution/verify', {})
-  const verifyOk = verify.status === 200 && verify.json && verify.json.ok === true
-  record('自进化 · /verify', verifyOk, verifyOk ? verify.json.total + ' 项' : 'failed=' + (verify.json && verify.json.failed))
-
-  // 6) 自进化：没有成功尝试时，发布记录必须拒绝
-  const release = await call('POST', '/evolution/release', { id: '__smoke_unknown__' })
-  const releaseOk = release.status === 200 && release.json && release.json.ok === false
-  record('自进化 · /release 拒绝未知条目', releaseOk, releaseOk ? release.json.error : 'HTTP ' + release.status)
+  // 5) AI 使用复盘：只读状态，不触发会话扫描
+  const review = await call('GET', '/report/interaction-review/status')
+  const reviewOk = review.status === 200 && review.json && review.json.ok === true
+    && review.json.schedule && Array.isArray(review.json.results)
+  record('改进 · /interaction-review/status', reviewOk,
+    reviewOk ? 'results=' + review.json.results.length + ' enabled=' + review.json.schedule.enabled : 'HTTP ' + review.status)
 
   const failed = checks.filter((check) => !check.ok)
   const summary = { ok: failed.length === 0, base, checkedAt: new Date().toISOString(), total: checks.length, failed: failed.length, checks }

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 const args = process.argv.slice(2)
 const arg = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
 const root = fileURLToPath(new URL('../../', import.meta.url))
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const require = createRequire(import.meta.url)
 const dependencies = createRequire(resolve(arg('--deps', root), 'package.json'))
 const { chromium } = require('playwright')
@@ -40,7 +41,7 @@ const server = createServer(async (req, res) => {
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
-const output = resolve(arg('--output', '.fixtures/panel-ui-screenshots'))
+const output = resolve(repoRoot, arg('--output', '.fixtures/panel-ui-screenshots'))
 await mkdir(output, { recursive: true })
 let checks = 0
 const now = Date.now()
@@ -83,6 +84,13 @@ const reportProjects = [
 ]
 let reportProjectRoots = {}
 const reportConfigPosts = []
+let reviewSchedule = { enabled: false, cron: '0 20 * * 0', period: 'weekly', nextRunAt: null }
+let reviewResults = []
+let reviewRoot = 'D:\\AgentData\\evolution\\reviews'
+const reviewPosts = []
+const itemPosts = []
+let issueRoot = 'D:\\WorkspaceData\\evolution\\issues'
+const issueConfigPosts = []
 let failReportConfig = false
 let reportAnnotations = []
 const annotationPosts = []
@@ -91,13 +99,19 @@ let studyAnnotations = null
 let revisionFails = false
 const revisionPosts = []
 const evolutionItems = [
-  { id: 'e1', title: '让长报告的批注保持阅读上下文', source: 'requirement', status: 'planned', body: '阅读长报告时需要就地留下意见。\n保留选中的原句，保存后继续阅读。', planPath: 'D:\\WorkspaceData\\evolution\\plans\\e1.md', attempts: [] },
-  { id: 'e2', title: '检查异常来源并保留人工解决结果', source: 'issue', status: 'blocked', body: '两次失败后暂停自动尝试，由人工检查。', attempts: [{ outcome: 'failure' }, { outcome: 'failure' }] },
-  { id: 'e3', title: '统一工作台入口', source: 'requirement', status: 'done', body: '入口已统一并完成验证。', attempts: [{ outcome: 'success' }] },
+  {
+    id: 'e1',
+    title: '让长报告的批注保持阅读上下文',
+    area: '报告',
+    body: '阅读长报告时需要就地留下意见。\n保留选中的原句，保存后继续阅读。',
+    createdAt: '2026-11-14T10:00:00.000Z',
+    attachments: [{ id: 'a1', name: '长报告.png', mime: 'image/png', file: 'mock.png', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2ZQAAAABJRU5ErkJggg==' }],
+  },
+  { id: 'e2', title: '检查异常来源并保留人工解决结果', area: '会话同步', body: '记录来源不明确的历史会话。', createdAt: '2026-11-13T10:00:00.000Z', attachments: [] },
+  { id: 'e3', title: '统一工作台入口', area: '工作台', body: '入口已统一。', createdAt: '2026-11-12T10:00:00.000Z', attachments: [] },
 ]
 let evolution = structuredClone(evolutionItems)
-let failAttempt = false
-const attemptPosts = []
+let failItemSave = false
 page.on('pageerror', error => errors.push(error.message))
 page.on('console', message => {
   if (message.type() === 'error' && !/^Failed to load resource:.*400 \(Bad Request\)$/.test(message.text())) errors.push(message.text())
@@ -131,6 +145,47 @@ await page.route('**/archive/**', route => {
 } }) })
 await page.route('**/report/**', async route => {
   const url = new URL(route.request().url()), scope = url.searchParams.get('scope') || 'work', period = url.searchParams.get('period') || 'daily'
+  if (url.pathname.startsWith('/report/interaction-review/')) {
+    const action = url.pathname.split('/').at(-1)
+    if (action === 'generate') {
+      const body = route.request().postDataJSON()
+      reviewPosts.push({ action, ...body })
+      const id = 'review-' + (reviewResults.length + 1)
+      const monthly = body.period === 'monthly'
+      reviewResults.unshift({
+        id,
+        period: body.period,
+        range: monthly
+          ? { start: Date.parse('2026-10-15T00:00:00+08:00'), end: Date.parse('2026-11-14T23:59:59+08:00') }
+          : { start: Date.parse('2026-11-07T00:00:00+08:00'), end: Date.parse('2026-11-14T23:59:59+08:00') },
+        title: monthly ? '2026-10-15 至 2026-11-14 月复盘' : '2026-11-07 至 2026-11-14 周复盘',
+        generatedAt: new Date(now - (reviewResults.length * 60000)).toISOString(),
+        trigger: 'manual',
+        sessions: 3,
+        turns: 6,
+        sampled: false,
+        incomplete: false,
+        text: '# AI 使用复盘\n## 可以改善的地方\n先说明验收标准，减少往返确认\n## 下次可以这样提问\n先写目标、边界和验收方式。',
+        references: [{ number: 1, id: 'human-1', source: 'codex', title: '讨论需求表达', origin: 'human' }],
+      })
+    }
+    if (action === 'remove') {
+      const body = route.request().postDataJSON()
+      reviewPosts.push({ action, ...body })
+      reviewResults = reviewResults.filter(item => item.id !== body.id)
+      return reply(route, { json: { ok: true, id: body.id } })
+    }
+    if (action === 'config') {
+      const patch = route.request().postDataJSON()
+      reviewPosts.push({ action, ...patch })
+      if (patch.cron === 'invalid') return reply(route, { json: { ok: false, error: '请填写有效的五段式 cron 表达式' } })
+      if (patch.reviewsRoot === 'relative\\reviews') return reply(route, { json: { ok: false, error: '请填写复盘保存位置的绝对路径' } })
+      reviewSchedule = { ...reviewSchedule, ...patch }
+      if (Object.hasOwn(patch, 'reviewsRoot')) reviewRoot = patch.reviewsRoot || 'D:\\AgentData\\evolution\\reviews'
+      reviewSchedule.nextRunAt = reviewSchedule.enabled ? now + 600_000 : null
+    }
+    return reply(route, { json: { ok: true, schedule: reviewSchedule, results: reviewResults, reviewRoot, storageError: null, lastError: null, running: false } })
+  }
   if (url.pathname === '/report/revise') {
     revisionPosts.push(route.request().postDataJSON())
     if (revisionFails) return reply(route, { json: { ok: false, message: '修改失败，原文和批注已保留' } })
@@ -184,21 +239,52 @@ await page.route('**/report/**', async route => {
 })
 await page.route('**/evolution/**', async route => {
   const path = new URL(route.request().url()).pathname
-  if (path.endsWith('/attempt')) {
+  if (path.endsWith('/config')) {
     const body = route.request().postDataJSON()
-    attemptPosts.push(body)
-    if (failAttempt) return reply(route, { json: { ok: false, error: 'mock-save-failed' } })
-    const item = evolution.find(item => item.id === body.id)
-    item.attempts.push({ outcome: body.outcome, note: body.note })
-    item.status = body.outcome === 'success' ? 'done' : 'attempting'
+    issueConfigPosts.push(body)
+    if (body.issueRoot === 'relative\\issues') return reply(route, { json: { ok: false, error: '请填写保存位置的绝对路径' } })
+    issueRoot = body.issueRoot || 'D:\\WorkspaceData\\evolution\\issues'
+    return reply(route, { json: { ok: true, issueRoot, items: evolution, errors: [] } })
+  }
+  if (path.endsWith('/item')) {
+    const body = route.request().postDataJSON()
+    itemPosts.push(body)
+    if (failItemSave) return reply(route, { json: { ok: false, error: 'mock-save-failed' } })
+    let item = evolution.find(item => item.id === body.id)
+    if (body.action === 'remove') {
+      evolution = evolution.filter(entry => entry !== item)
+      return reply(route, { json: { ok: true } })
+    }
+    if (body.action === 'save' && !item) {
+      item = {
+        ...body,
+        id: 'manual-' + itemPosts.length,
+        createdAt: new Date(now).toISOString(),
+        attachments: [],
+      }
+      evolution.unshift(item)
+    }
+    if (body.action === 'save' && item) {
+      const kept = item.attachments.filter(attachment => (body.keepAttachments || []).includes(attachment.id))
+      const added = (body.images || []).map((image, index) => ({
+        id: 'image-' + itemPosts.length + '-' + index,
+        name: image.name,
+        mime: image.mime,
+        file: 'mock-' + index + '.png',
+        url: image.data,
+      }))
+      item = { ...item, ...body, attachments: [...kept, ...added] }
+      evolution = evolution.map(entry => entry.id === item.id ? item : entry)
+    }
     return reply(route, { json: { ok: true, item } })
   }
-  if (path.endsWith('/scan')) return reply(route, { json: { ok: true, added: 0, updated: 0, total: evolution.length } })
-  if (path.endsWith('/plan')) return reply(route, { json: { ok: true, planPath: 'D:\\WorkspaceData\\evolution\\plans\\e1.md' } })
-  if (path.endsWith('/verify')) return reply(route, { json: { ok: true, total: 44, failed: 0 } })
-  return reply(route, { json: { ok: true, maxAttempts: 2, items: evolution,
-    inputs: [{ file: '优化需求.md', path: 'D:\\WorkspaceData\\evolution\\优化需求.md' }, { file: '运行问题.md', path: 'D:\\WorkspaceData\\evolution\\运行问题.md' }],
-    counts: { blocked: evolution.filter(item => item.status === 'blocked').length, done: evolution.filter(item => item.status === 'done').length },
+  if (path.endsWith('/export')) return reply(route, { json: { ok: true, path: 'D:\\WorkspaceData\\evolution\\项目问题清单.md', count: evolution.length } })
+  return reply(route, { json: {
+    ok: true,
+    projectName: 'PersonalDeepSeekHarness',
+    issueRoot,
+    items: evolution,
+    errors: [],
   } })
 })
 const check = async (name, operation) => { await operation(); checks += 1; console.log('PASS ' + name) }
@@ -224,13 +310,13 @@ try {
       await page.screenshot({ path: join(output, key + '.png'), fullPage: true })
     }
   })
-  await check('archive and report register their own navigation entries', async () => {
+  await check('all panels register PDSH entries in plugin order', async () => {
     const entries = await page.evaluate(() => Object.values(window.navEntries).map(({ id, label, order }) => ({ id, label, order })).sort((a, b) => a.order - b.order))
     assert.deepEqual(entries, [
       { id: 'archive', label: '归档', order: 30 },
       { id: 'daily-report', label: '报告', order: 40 },
       { id: 'session-sync', label: '会话', order: 50 },
-      { id: 'evolution', label: '自进化', order: 60 },
+      { id: 'evolution', label: '改进', order: 60 },
     ])
   })
   await check('sources use only add/remove controls and keep the schedule switch', async () => {
@@ -239,13 +325,16 @@ try {
     assert.equal(await page.locator('details').count(), 0)
     assert.equal(await page.getByLabel('项目根目录', { exact: true }).count(), 0)
     assert.equal(await page.getByLabel('设备标识', { exact: true }).count(), 0)
-    await page.locator('.pw-sync-form').getByText(config.repository, { exact: true }).waitFor()
+    await page.locator('.pw-sync-settings').getByText(config.repository, { exact: true }).waitFor()
     await page.getByText(config.sources[1].path, { exact: true }).waitFor()
     await page.getByPlaceholder('填写会话目录').focus()
     assert.equal(await page.getByPlaceholder('填写会话目录').evaluate(node => getComputedStyle(node).outlineStyle), 'none')
-    const repositorySurface = await page.locator('.pw-sync-form').getByText(config.repository, { exact: true }).evaluate(node => getComputedStyle(node.parentElement).backgroundColor)
-    const sourceSurface = await page.getByText(config.sources[1].path, { exact: true }).evaluate(node => getComputedStyle(node.parentElement).backgroundColor)
+    const repositoryField = page.locator('.pw-sync-repository .pw-path-field')
+    const sourceField = page.locator('.pw-sync-sources .pw-path-field').first()
+    const repositorySurface = await repositoryField.evaluate(node => getComputedStyle(node).backgroundColor)
+    const sourceSurface = await sourceField.evaluate(node => getComputedStyle(node).backgroundColor)
     assert.equal(repositorySurface, sourceSurface)
+    assert.ok(Math.abs((await repositoryField.boundingBox()).x - (await sourceField.boundingBox()).x) <= 1, 'repository and source paths share the same left edge')
     await page.getByPlaceholder('填写会话目录').blur()
     assert.equal(await page.getByRole('heading', { name: '本机与仓库', exact: true }).count(), 0)
     const wideFields = await page.locator('.pw-sync-form .pw-sync-field').evaluateAll(nodes => nodes.map(node => {
@@ -253,14 +342,14 @@ try {
       const control = node.children[1].getBoundingClientRect()
       return { gap: control.left - label.right, centerDelta: Math.abs(label.top + label.height / 2 - (control.top + control.height / 2)), stacked: control.top >= label.bottom - 1 }
     }))
-    assert.equal(wideFields.length, 3, 'uploader settings show role, range and repository')
+    assert.equal(wideFields.length, 2, 'uploader settings keep role and range in the compact field grid')
     wideFields.forEach((row, index) => {
       assert.equal(row.stacked, false, 'wide windows keep label ' + index + ' beside its control')
       assert.ok(row.gap >= 12, 'label ' + index + ' keeps its distance from the control: ' + row.gap)
       assert.ok(row.centerDelta <= 2, 'label ' + index + ' centers on its own control: ' + row.centerDelta)
     })
     await page.locator('.pw-sync-settings').screenshot({ path: join(output, 'session-uploader-settings.png') })
-    assert.equal(await page.locator('.pw-source-row [role="switch"]').count(), 0)
+    assert.equal(await page.locator('.pw-sync-sources .pw-path-row [role="switch"]').count(), 0)
     assert.equal(await page.getByRole('switch', { name: '定时同步', exact: true }).count(), 1)
     await configAction(() => page.getByRole('button', { name: '移除 Codex', exact: true }).click({ force: true }))
     assert.equal(await page.getByText(config.sources[1].path, { exact: true }).count(), 0)
@@ -272,7 +361,7 @@ try {
   })
   await check('source paths are saved by explicit add/remove actions', async () => {
     assert.equal(await page.getByLabel('新增来源 Agent').count(), 0)
-    assert.equal(await page.locator('.pw-source-row > span').filter({ hasText: /^(DSH|Codex|Claude Code|WorkBuddy)$/ }).count(), 0)
+    assert.equal(await page.locator('.pw-sync-sources .pw-path-row > span').filter({ hasText: /^(DSH|Codex|Claude Code|WorkBuddy)$/ }).count(), 0)
     await page.getByPlaceholder('填写会话目录').fill('E:\\CustomChats')
     await configAction(() => page.locator('.pw-sync-sources').getByRole('button', { name: '添加', exact: true }).click())
     assert.ok(sync.config.sources.some(source => source.path === 'E:\\CustomChats'))
@@ -595,9 +684,9 @@ try {
     })
     await mount('archive')
     await mount('session-sync')
-    const removeRepository = () => page.locator('.pw-sync-form').getByRole('button', { name: '移除 ' + sync.config.repository, exact: true }).click({ force: true })
-    const addRepository = () => page.locator('.pw-sync-form').getByRole('button', { name: '添加', exact: true }).click()
-    await page.locator('.pw-sync-form').getByText(sync.config.repository, { exact: true }).waitFor()
+    const removeRepository = () => page.locator('.pw-sync-settings').getByRole('button', { name: '移除 ' + sync.config.repository, exact: true }).click({ force: true })
+    const addRepository = () => page.locator('.pw-sync-repository').getByRole('button', { name: '添加', exact: true }).click()
+    await page.locator('.pw-sync-settings').getByText(sync.config.repository, { exact: true }).waitFor()
     await configAction(removeRepository)
     assert.equal(sync.config.repository, '')
     assert.equal(sync.config.enabled, false)
@@ -709,6 +798,43 @@ try {
     assert.equal(await page.getByRole('heading', { name: '学习日报', exact: true }).count(), 1)
     period.release()
     await page.getByRole('heading', { name: '学习周报', exact: true }).waitFor()
+  })
+  await check('report navigation keeps action tones stable while the next period loads', async () => {
+    const previousAnnotations = reportAnnotations
+    reportAnnotations = [...previousAnnotations, {
+      id: 'tone-note',
+      kind: 'overall',
+      note: '切换期间保持批注操作色调',
+      status: 'pending',
+      createdAt: new Date(now).toISOString(),
+    }]
+    await mount('archive')
+    await mount('daily-report')
+    await ready()
+    await page.getByText('切换期间保持批注操作色调', { exact: true }).waitFor()
+    const primary = page.locator('header button').filter({ hasText: '立即生成' })
+    const annotation = page.getByRole('button', { name: '整篇批注', exact: true })
+    const schedule = page.getByRole('switch', { name: '定时任务', exact: true })
+    const noteEdit = page.getByRole('button', { name: '编辑', exact: true })
+    const noteRemove = page.getByRole('button', { name: '删除', exact: true })
+    const actionNodes = [primary, annotation, schedule, noteEdit, noteRemove]
+    const snapshot = () => Promise.all(actionNodes.map(node => node.evaluate(element => {
+      const style = getComputedStyle(element)
+      return { background: style.backgroundColor, color: element.getAttribute('role') === 'switch' ? null : style.color, opacity: style.opacity }
+    })))
+    const before = await snapshot()
+    const hold = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('scope') === 'study')
+    await page.getByRole('button', { name: '学习', exact: true }).click()
+    await hold.entered
+    await paint()
+    const during = await snapshot()
+    assert.deepEqual(during, before, 'navigation loading must not flash action tones')
+    hold.release()
+    await page.getByRole('heading', { name: '学习日报', exact: true }).waitFor()
+    await ready()
+    await page.getByRole('button', { name: '工作', exact: true }).click()
+    await page.getByRole('heading', { name: '工作日报', exact: true }).waitFor()
+    reportAnnotations = previousAnnotations
   })
   await check('history navigation and return-to-current keep the toolbar and content in place', async () => {
     for (const width of [1100, 440]) {
@@ -866,6 +992,11 @@ try {
   await check('archive classification supports keyboard navigation and keeps focus after the file is classified', async () => {
     archivePending = [{ key: 'file-1', name: '工作台交互方案与验收记录.md', size: 2048, dateKey: '2026-11-08' }]
     await mount('archive')
+    await page.getByRole('button', { name: '新建文件夹', exact: true }).click()
+    const quickCreate = page.getByPlaceholder('文件夹名称').locator('..')
+    assert.deepEqual(await quickCreate.getByRole('button').allTextContents(), ['取消', '创建'], 'folder creation follows the shared cancel-then-submit order')
+    assert.deepEqual(await quickCreate.getByRole('button').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).height)), ['34px', '34px'])
+    await quickCreate.getByRole('button', { name: '取消', exact: true }).click()
     const chooser = page.getByRole('button', { name: '选择文件夹' })
     await chooser.waitFor()
     await chooser.focus()
@@ -881,44 +1012,379 @@ try {
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '新建文件夹')
     assert.equal(archivePending.length, 0)
   })
-  await check('evolution cancels without writes, retains failed input, and updates status after retry', async () => {
+  await check('evolution saves problem cards with screenshots, edits them and removes them without workflow states', async () => {
+    await page.setViewportSize({ width: 1440, height: 900 })
     await mount('evolution')
+    await page.getByRole('tab', { name: '项目问题', exact: true }).waitFor()
     await page.getByRole('heading', { name: evolutionItems[0].title }).waitFor()
-    assert.equal(await page.locator('h1').count(), 1)
-    const item = page.locator('article').first()
-    assert.equal(await item.getByRole('button', { name: '生成发布记录' }).isDisabled(), true)
-    await item.getByRole('button', { name: '记录成功', exact: true }).click()
-    await page.getByLabel('成功结果与验证依据').fill('先取消，不应发送记录。')
-    await page.keyboard.press('Escape')
-    assert.equal(attemptPosts.length, 0)
-    await page.waitForFunction(() => document.activeElement?.textContent === '记录成功')
-    await item.getByRole('button', { name: '记录成功', exact: true }).click()
-    await page.getByLabel('成功结果与验证依据').fill('已完成长报告阅读与批注验证。')
-    failAttempt = true
-    await page.getByRole('button', { name: '保存记录', exact: true }).click()
+    const primary = page.locator('#pw-evo-primary')
+    assert.equal(await primary.textContent(), '记录问题')
+    assert.equal(await page.getByRole('button', { name: '标记完成', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '记录成功', exact: true }).count(), 0)
+    const projectStorage = page.locator('#pw-evo-panel-project .pw-panel-section').filter({ has: page.getByRole('heading', { name: '保存位置', exact: true }) })
+    assert.equal(await projectStorage.count(), 1, 'project issues expose exactly one storage section')
+    assert.equal(await projectStorage.getByRole('button', { name: '修改', exact: true }).count(), 0, 'storage uses path actions instead of edit')
+    assert.equal(await projectStorage.getByRole('button', { name: '移除 ' + issueRoot, exact: true }).evaluate(node => getComputedStyle(node).height), '30px')
+    const projectRootInput = projectStorage.getByLabel('填写问题卡片保存位置', { exact: true })
+    assert.equal(await projectRootInput.inputValue(), '')
+    await projectRootInput.fill('relative\\issues')
+    await projectStorage.getByRole('button', { name: '添加', exact: true }).click()
+    await projectStorage.getByRole('alert').filter({ hasText: '请填写保存位置的绝对路径' }).waitFor()
+    assert.equal(await projectRootInput.inputValue(), 'relative\\issues')
+    await projectRootInput.fill('D:\\AgentData\\project-issues')
+    await projectStorage.getByRole('button', { name: '添加', exact: true }).click()
+    await projectStorage.getByText('D:\\AgentData\\project-issues', { exact: true }).waitFor()
+    assert.equal(await projectRootInput.inputValue(), '')
+    assert.equal(issueRoot, 'D:\\AgentData\\project-issues')
+    assert.equal(issueConfigPosts.at(-1).issueRoot, 'D:\\AgentData\\project-issues')
+    await page.evaluate(() => {
+      const body = document.body
+      body.dataset.dsDarkTheme = ''
+      body.style.setProperty('--dsw-alias-bg-base', '#1f1f1f')
+      body.style.setProperty('--dsw-alias-bg-layer-1', '#1a1a1a')
+      body.style.setProperty('--dsw-alias-bg-layer-2', '#2c2c2e')
+      body.style.setProperty('--dsw-alias-border-l1', '#3a3a3a')
+      body.style.setProperty('--dsw-alias-border-l2', '#4a4a4a')
+      body.style.setProperty('--dsw-alias-label-primary', '#f2f2f2')
+      body.style.setProperty('--dsw-alias-label-secondary', '#cfd3d6')
+      body.style.setProperty('--dsw-alias-label-tertiary', '#8a8a8a')
+      body.style.setProperty('--dsw-alias-brand-primary', '#f9fafb')
+    })
+    await page.waitForTimeout(220)
+    const disabledAppearance = locator => locator.evaluate(node => {
+      const style = getComputedStyle(node)
+      return { background: style.backgroundColor, color: style.color, opacity: style.opacity }
+    })
+    const enabledPrimary = await disabledAppearance(primary)
+    assert.equal(enabledPrimary.opacity, '1')
+    assert.equal(enabledPrimary.background, 'rgb(249, 250, 251)')
+    assert.equal(enabledPrimary.color, 'rgb(31, 31, 31)')
+    await page.screenshot({ path: join(output, 'evolution-dark-enabled-1440.png'), fullPage: true })
+    await primary.click()
+    assert.equal(await primary.isDisabled(), true)
+    await page.waitForTimeout(220)
+    const headerDisabled = await disabledAppearance(primary)
+    const saveDisabled = await disabledAppearance(page.getByRole('button', { name: '保存卡片', exact: true }))
+    for (const appearance of [headerDisabled, saveDisabled]) {
+      assert.equal(appearance.opacity, '1')
+      assert.equal(appearance.background, 'rgb(44, 44, 46)')
+      assert.equal(appearance.color, 'rgb(207, 211, 214)')
+    }
+    await page.screenshot({ path: join(output, 'evolution-dark-disabled-1440.png'), fullPage: true })
+    await page.evaluate(() => {
+      const body = document.body
+      delete body.dataset.dsDarkTheme
+      body.style.removeProperty('--dsw-alias-bg-base')
+      body.style.removeProperty('--dsw-alias-bg-layer-1')
+      body.style.removeProperty('--dsw-alias-bg-layer-2')
+      body.style.removeProperty('--dsw-alias-border-l1')
+      body.style.removeProperty('--dsw-alias-border-l2')
+      body.style.removeProperty('--dsw-alias-label-primary')
+      body.style.removeProperty('--dsw-alias-label-secondary')
+      body.style.removeProperty('--dsw-alias-label-tertiary')
+      body.style.removeProperty('--dsw-alias-brand-primary')
+    })
+    assert.deepEqual(
+      (await page.locator('form[aria-label="记录问题卡片"] button').allTextContents()).slice(-2),
+      ['取消', '保存卡片'],
+      'problem editor uses the shared cancel-then-submit order',
+    )
+    await page.getByLabel('问题标题', { exact: true }).fill('批注栏需要适应短报告')
+    await page.getByLabel('项目或板块', { exact: true }).fill('报告')
+    const issueDescription = page.getByLabel('问题描述', { exact: true })
+    await issueDescription.fill('没有批注时不显示滚动条')
+    assert.equal(await issueDescription.evaluate(node => getComputedStyle(node).outlineStyle), 'none')
+    assert.notEqual(await issueDescription.evaluate(node => getComputedStyle(node).boxShadow), 'none')
+    assert.equal(await page.getByRole('button', { name: '添加截图', exact: true }).count(), 0)
+    assert.equal(await page.locator('input[type=file]').count(), 0)
+    assert.equal(await page.getByText('可直接粘贴截图', { exact: true }).count(), 1)
+    const issueForm = page.locator('form[aria-label="记录问题卡片"]')
+    const pasteScreenshot = name => issueForm.evaluate((form, input) => {
+      const bytes = Uint8Array.from(atob(input.png), char => char.charCodeAt(0))
+      const file = () => new File([bytes], input.name, { type: 'image/png' })
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          items: [{ kind: 'file', type: 'image/png', getAsFile: file }],
+          files: [file()],
+        },
+      })
+      form.dispatchEvent(event)
+    }, { png: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2ZQAAAABJRU5ErkJggg==', name })
+    await pasteScreenshot('问题截图.png')
+    await page.waitForFunction(() => document.querySelectorAll('.pw-evo-shot-zone img').length === 1)
+    await issueForm.evaluate((form, png) => {
+      const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0))
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([bytes], '拖入截图.png', { type: 'image/png' }))
+      form.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
+    }, 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2ZQAAAABJRU5ErkJggg==')
+    await page.waitForTimeout(80)
+    assert.equal(await page.locator('.pw-evo-shot-zone img').count(), 1, 'file drops are ignored')
+    await pasteScreenshot('补回截图.png')
+    await page.waitForFunction(() => document.querySelectorAll('.pw-evo-shot-zone img').length === 2)
+    const imageRemovers = page.locator('form[aria-label="记录问题卡片"] .pw-evo-image-remove')
+    assert.equal(await imageRemovers.count(), 2)
+    const firstTile = imageRemovers.first().locator('..')
+    const tile = await firstTile.boundingBox()
+    const close = await imageRemovers.first().boundingBox()
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).width), '26px')
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).borderRadius), '50%')
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).opacity), '0')
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).pointerEvents), 'none')
+    assert.ok(close.x > tile.x + tile.width / 2, 'screenshot close button stays at the top-right')
+    assert.ok(close.y < tile.y + tile.height / 2, 'screenshot close button stays at the top-right')
+    await firstTile.hover()
+    await page.waitForTimeout(180)
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).opacity), '1')
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).pointerEvents), 'auto')
+    assert.notEqual(
+      await imageRemovers.first().evaluate(node => getComputedStyle(node).backgroundColor),
+      'rgba(17, 24, 39, 0.88)',
+      'screenshot close button uses panel colors instead of a standalone dark style',
+    )
+    await page.mouse.move(0, 0)
+    await page.waitForTimeout(180)
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).opacity), '0')
+    await imageRemovers.first().focus()
+    await page.waitForTimeout(180)
+    assert.equal(await imageRemovers.first().evaluate(node => getComputedStyle(node).opacity), '1', 'keyboard focus reveals the remove action')
+    await imageRemovers.last().locator('..').hover()
+    await page.waitForTimeout(180)
+    await imageRemovers.last().click()
+    assert.equal(await imageRemovers.count(), 1)
+    await pasteScreenshot('补回截图.png')
+    await page.waitForFunction(() => document.querySelectorAll('.pw-evo-shot-zone img').length === 2)
+    await page.screenshot({ path: join(output, 'evolution-paste-1440.png'), fullPage: true })
+    failItemSave = true
+    await page.getByRole('button', { name: '保存卡片', exact: true }).click()
     await page.getByRole('alert').filter({ hasText: 'mock-save-failed' }).waitFor()
-    assert.equal(await page.getByLabel('成功结果与验证依据').inputValue(), '已完成长报告阅读与批注验证。')
-    await page.screenshot({ path: join(output, 'evolution-record-error.png') })
-    failAttempt = false
-    await page.getByRole('button', { name: '保存记录', exact: true }).click()
-    await page.getByText('这个状态下没有事项，可切换到其他状态查看。').waitFor()
-    await page.waitForFunction(() => document.activeElement?.textContent === '读取事项')
-    assert.equal(attemptPosts.length, 2)
-    assert.equal(attemptPosts[1].id, 'e1')
-    await page.getByRole('button', { name: /^已完成/ }).click()
-    await page.getByRole('heading', { name: evolutionItems[0].title }).waitFor()
-    assert.equal(await page.locator('article').first().getByRole('button', { name: '生成发布记录' }).isDisabled(), false)
+    assert.equal(await page.getByLabel('问题标题', { exact: true }).inputValue(), '批注栏需要适应短报告')
+    assert.equal(await page.locator('.pw-evo-shot-zone img').count(), 2)
+    failItemSave = false
+    await page.getByRole('button', { name: '保存卡片', exact: true }).click()
+    const item = page.locator('article').filter({ has: page.getByRole('heading', { name: '批注栏需要适应短报告' }) })
+    await item.waitFor()
+    await page.waitForFunction(() => document.activeElement?.id === 'pw-evo-primary')
+    assert.equal(itemPosts.at(-1).area, '报告')
+    assert.equal(itemPosts.at(-1).images.length, 2)
+    assert.equal(await item.getByRole('img', { name: '问题截图.png' }).count(), 1)
+    assert.equal(await item.locator('img').count(), 2)
+    await item.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.getByLabel('问题标题', { exact: true }).fill('批注栏需要适应短报告（已调整）')
+    await page.getByRole('button', { name: '保存卡片', exact: true }).click()
+    await page.getByRole('heading', { name: '批注栏需要适应短报告（已调整）' }).waitFor()
+    const edited = page.locator('article').filter({ has: page.getByRole('heading', { name: '批注栏需要适应短报告（已调整）' }) })
+    assert.equal(await edited.getByRole('img', { name: '问题截图.png' }).count(), 1)
+    assert.equal(await edited.locator('img').count(), 2)
+    await page.getByRole('button', { name: '导出清单', exact: true }).click()
+    await page.getByText(/问题清单：/).waitFor()
+    await edited.getByRole('button', { name: '移除', exact: true }).click()
+    assert.deepEqual(
+      await edited.getByRole('button').allTextContents(),
+      ['取消', '确认移除'],
+      'destructive confirmation uses the shared cancel-then-confirm order',
+    )
+    await edited.getByRole('button', { name: '确认移除', exact: true }).click()
+    await edited.waitFor({ state: 'detached' })
+    assert.equal(await edited.count(), 0)
   })
-  await check('blocked evolution items allow manual success but prevent another failed attempt', async () => {
-    await page.getByRole('button', { name: /^需人工/ }).click()
-    await page.getByRole('heading', { name: evolutionItems[1].title }).waitFor()
-    const item = page.locator('article').first()
-    assert.equal(await item.getByRole('button', { name: '记录失败', exact: true }).isDisabled(), true)
-    assert.equal(await item.getByRole('button', { name: '记录成功', exact: true }).isDisabled(), false)
-    await item.getByRole('button', { name: '记录成功', exact: true }).click()
-    await page.getByLabel('成功结果与验证依据').fill('人工解决后验证通过。')
-    await page.getByRole('button', { name: '取消记录' }).click()
-    assert.equal(attemptPosts.length, 2)
+  await check('evolution keeps instant and scheduled review separate with collapsed cards', async () => {
+    evolution = []
+    reviewResults = []
+    reviewRoot = 'D:\\AgentData\\evolution\\reviews'
+    await mount('evolution')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const projectPanel = await page.locator('#pw-evo-panel-project').elementHandle()
+    const projectSections = await page.locator('#pw-evo-panel-project > .pw-panel-section').count()
+    const projectHeight = (await page.locator('#pw-evo-panel-project').boundingBox()).height
+    const projectTop = (await page.locator('#pw-evo-panel-project .pw-panel-section').first().boundingBox()).y
+    const tabListTop = (await page.getByRole('tablist', { name: '改进类型', exact: true }).boundingBox()).y
+    await page.getByRole('tab', { name: '项目问题', exact: true }).focus()
+    await page.keyboard.press('ArrowRight')
+    await page.waitForFunction(() => document.activeElement?.id === 'pw-evo-tab-review')
+    assert.equal(await page.getByRole('tab', { name: '项目问题', exact: true }).getAttribute('tabindex'), '-1')
+    assert.equal(await page.getByRole('tab', { name: 'AI 使用复盘', exact: true }).getAttribute('tabindex'), '0')
+    assert.equal(await page.evaluate(node => node.isConnected, projectPanel), true)
+    assert.equal(await page.locator('#pw-evo-panel-project').getAttribute('hidden'), '')
+    await page.getByRole('button', { name: '开始复盘', exact: true }).waitFor()
+    assert.equal(await page.locator('#pw-evo-primary').textContent(), '开始复盘')
+    await page.getByRole('heading', { name: '定时任务', exact: true }).waitFor()
+    await page.getByRole('switch', { name: '启用 AI 复盘定时任务', exact: true }).waitFor()
+    const reviewStorage = page.locator('#pw-evo-panel-review .pw-panel-section').filter({ has: page.getByRole('heading', { name: '保存位置', exact: true }) })
+    assert.equal(await reviewStorage.count(), 1, 'review exposes exactly one storage section')
+    await reviewStorage.getByText(reviewRoot, { exact: true }).waitFor()
+    const reviewSections = await page.locator('#pw-evo-panel-review > .pw-panel-section').count()
+    const reviewHeight = (await page.locator('#pw-evo-panel-review').boundingBox()).height
+    const reviewTabListTop = (await page.getByRole('tablist', { name: '改进类型', exact: true }).boundingBox()).y
+    assert.equal(projectSections, 2, 'project tab uses the shared record and settings structure')
+    assert.equal(reviewSections, 2, 'review tab uses the shared record and settings structure')
+    assert.ok(Math.abs(projectHeight - reviewHeight) <= 1, `tab pages keep the same height (${projectHeight} vs ${reviewHeight})`)
+    assert.ok(Math.abs(tabListTop - reviewTabListTop) <= 1, `tab navigation stays fixed while switching (${tabListTop} vs ${reviewTabListTop})`)
+    assert.equal(await reviewStorage.getByRole('button', { name: '修改', exact: true }).count(), 0, 'review storage uses path actions instead of edit')
+    assert.equal(await reviewStorage.getByRole('button', { name: '移除 ' + reviewRoot, exact: true }).evaluate(node => getComputedStyle(node).height), '30px')
+    const rootInput = reviewStorage.getByLabel('填写复盘保存位置', { exact: true })
+    assert.equal(await rootInput.inputValue(), '')
+    await rootInput.fill('relative\\reviews')
+    await reviewStorage.getByRole('button', { name: '添加', exact: true }).click()
+    await page.getByRole('alert').filter({ hasText: '请填写复盘保存位置的绝对路径' }).waitFor()
+    assert.equal(await rootInput.inputValue(), 'relative\\reviews')
+    await rootInput.fill('D:\\AgentData\\review-cards')
+    await reviewStorage.getByRole('button', { name: '添加', exact: true }).click()
+    await reviewStorage.getByText('D:\\AgentData\\review-cards', { exact: true }).waitFor()
+    assert.equal(await rootInput.inputValue(), '')
+    assert.equal(await page.getByText('保存位置已更新', { exact: true }).count(), 0)
+    assert.equal(reviewRoot, 'D:\\AgentData\\review-cards')
+    assert.equal(reviewPosts.at(-1).reviewsRoot, 'D:\\AgentData\\review-cards')
+    const reviewTop = (await page.locator('#pw-evo-panel-review .pw-panel-section').first().boundingBox()).y
+    assert.ok(Math.abs(projectTop - reviewTop) <= 1, 'tab panels share the same content origin')
+    assert.equal(await page.getByText('定时任务未启用', { exact: true }).count(), 0, 'timer state stays in the shared card')
+    assert.equal(reviewPosts.filter(post => post.action === 'generate').length, 0, 'opening review never scans conversations')
+
+    await page.getByLabel('复盘时间范围').selectOption('weekly')
+    await page.getByRole('button', { name: '开始复盘', exact: true }).click()
+    await page.waitForFunction(() => document.querySelectorAll('#pw-evo-panel-review article').length === 1)
+    assert.equal(await page.getByText('复盘完成，已生成一张新卡片', { exact: true }).count(), 0)
+    assert.equal(reviewPosts.at(-1).period, 'weekly')
+    await page.screenshot({ path: join(output, 'evolution-review-success-1440.png'), fullPage: true })
+    const firstCard = page.locator('#pw-evo-panel-review article').first()
+    const firstToggle = firstCard.locator('button[aria-expanded]')
+    await firstCard.getByText('2026年11月7日 – 11月14日 周复盘', { exact: true }).waitFor()
+    await firstCard.getByText(/今天 \d{2}:\d{2}/).waitFor()
+    assert.equal(await firstToggle.getAttribute('aria-expanded'), 'false')
+    const firstBody = firstCard.locator('.pw-evo-review-collapse')
+    assert.equal(await firstBody.getAttribute('aria-hidden'), 'true')
+    assert.ok(((await firstBody.boundingBox())?.height ?? 0) < 1, 'cards start collapsed')
+    await firstToggle.click()
+    assert.equal(await firstToggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(await firstBody.getAttribute('aria-hidden'), 'false')
+    await page.getByText('先说明验收标准，减少往返确认', { exact: true }).waitFor({ state: 'visible' })
+    await page.waitForTimeout(260)
+    assert.ok((await firstBody.boundingBox()).height > 1)
+    await firstToggle.click()
+    assert.equal(await firstToggle.getAttribute('aria-expanded'), 'false')
+    await page.waitForTimeout(260)
+    assert.ok(((await firstBody.boundingBox())?.height ?? 0) < 1)
+
+    await page.getByLabel('复盘时间范围').selectOption('monthly')
+    await page.getByRole('button', { name: '开始复盘', exact: true }).click()
+    await page.waitForFunction(() => document.querySelectorAll('#pw-evo-panel-review article').length === 2)
+    assert.equal(reviewPosts.at(-1).period, 'monthly')
+    await page.getByText('2026年10月15日 – 11月14日 月复盘', { exact: true }).waitFor()
+    assert.deepEqual(
+      await page.locator('#pw-evo-panel-review article button[aria-expanded]').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-expanded'))),
+      ['false', 'false'],
+    )
+    assert.deepEqual(
+      await page.locator('#pw-evo-panel-review article .pw-evo-review-collapse').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-hidden'))),
+      ['true', 'true'],
+    )
+
+    await page.getByLabel('复盘 cron 表达式').fill('invalid')
+    await page.getByLabel('复盘 cron 表达式').press('Enter')
+    await page.getByRole('alert').filter({ hasText: '请填写有效的五段式 cron 表达式' }).waitFor()
+    assert.equal(await page.getByLabel('复盘 cron 表达式').inputValue(), 'invalid')
+    await page.getByLabel('复盘 cron 表达式').fill('0 21 * * 5')
+    await page.getByLabel('复盘 cron 表达式').press('Enter')
+    await page.waitForFunction(() => !document.querySelector('input[aria-label="复盘 cron 表达式"]')?.disabled)
+    await page.getByRole('switch', { name: '启用 AI 复盘定时任务', exact: true }).click()
+    await page.getByText(/下次运行：/).waitFor()
+    assert.equal(reviewPosts.at(-1).enabled, true)
+    assert.equal(reviewResults.length, 2)
+    const firstRecord = page.locator('#pw-evo-panel-review article').first()
+    await firstRecord.locator('button[aria-expanded]').click()
+    await firstRecord.getByText('会话依据', { exact: true }).click()
+    await firstRecord.getByText('会话 1 · codex · 讨论需求表达', { exact: true }).waitFor()
+    await page.waitForTimeout(260)
+    await page.screenshot({ path: join(output, 'evolution-review-expanded-1440.png'), fullPage: true })
+    await firstRecord.locator('button[aria-expanded]').click()
+    await page.waitForTimeout(260)
+    for (const width of [1440, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.waitForTimeout(80)
+      assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+      await page.screenshot({ path: join(output, 'evolution-review-' + width + '.png'), fullPage: true })
+      const pathInput = reviewStorage.getByLabel('填写复盘保存位置', { exact: true })
+      await pathInput.waitFor()
+      assert.equal(await pathInput.inputValue(), '')
+      assert.equal(await reviewStorage.getByRole('button', { name: '修改', exact: true }).count(), 0)
+      assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+      await page.screenshot({ path: join(output, 'evolution-review-path-add-' + width + '.png'), fullPage: true })
+    }
+    await page.getByRole('tab', { name: '项目问题', exact: true }).click()
+  })
+  await check('evolution lists cap initial records and reveal more in batches', async () => {
+    evolution = Array.from({ length: 8 }, (_, index) => ({
+      id: 'limit-' + index,
+      title: '限制测试问题 ' + (index + 1),
+      area: '测试',
+      body: '记录 ' + (index + 1),
+      createdAt: new Date(now - index * 60000).toISOString(),
+      attachments: [],
+    }))
+    reviewResults = Array.from({ length: 8 }, (_, index) => ({
+      id: 'limit-review-' + index,
+      period: 'weekly',
+      range: { start: now - 7 * 86400000, end: now },
+      generatedAt: new Date(now - index * 60000).toISOString(),
+      trigger: 'manual',
+      sessions: 1,
+      turns: 1,
+      text: '# 限制测试复盘 ' + (index + 1),
+      references: [],
+    }))
+    await mount('evolution')
+    const projectPanel = page.locator('#pw-evo-panel-project')
+    await page.waitForFunction(() => document.querySelectorAll('#pw-evo-panel-project article').length === 6)
+    assert.equal(await projectPanel.locator('article').count(), 6)
+    assert.equal(await projectPanel.getByRole('button', { name: '显示更多（剩余 2 条）', exact: true }).count(), 1)
+    await projectPanel.getByRole('button', { name: '显示更多（剩余 2 条）', exact: true }).click()
+    assert.equal(await projectPanel.locator('article').count(), 8)
+    assert.equal(await projectPanel.getByRole('button', { name: '收起', exact: true }).count(), 1)
+    await projectPanel.getByRole('button', { name: '收起', exact: true }).click()
+    assert.equal(await projectPanel.locator('article').count(), 6)
+
+    await page.getByRole('tab', { name: 'AI 使用复盘', exact: true }).click()
+    const reviewPanel = page.locator('#pw-evo-panel-review')
+    await page.waitForFunction(() => document.querySelectorAll('#pw-evo-panel-review article').length === 6)
+    assert.equal(await reviewPanel.getByRole('button', { name: '显示更多（剩余 2 条）', exact: true }).count(), 1)
+    await reviewPanel.getByRole('button', { name: '显示更多（剩余 2 条）', exact: true }).click()
+    assert.equal(await reviewPanel.locator('article').count(), 8)
+    assert.equal(await reviewPanel.getByRole('button', { name: '收起', exact: true }).count(), 1)
+    await reviewPanel.getByRole('button', { name: '收起', exact: true }).click()
+    assert.equal(await reviewPanel.locator('article').count(), 6)
+
+    evolution = structuredClone(evolutionItems)
+    reviewResults = []
+  })
+  await check('evolution review cards can be removed with confirmation', async () => {
+    reviewResults = [0, 1].map(index => ({
+      id: 'remove-review-' + index,
+      period: 'weekly',
+      range: { start: now - 7 * 86400000, end: now },
+      generatedAt: new Date(now - index * 60000).toISOString(),
+      trigger: 'manual',
+      sessions: 1,
+      turns: 1,
+      text: '# 移除测试复盘 ' + (index + 1),
+      references: [],
+    }))
+    await mount('evolution')
+    await page.getByRole('tab', { name: 'AI 使用复盘', exact: true }).click()
+    const reviewPanel = page.locator('#pw-evo-panel-review')
+    await page.waitForFunction(() => document.querySelectorAll('#pw-evo-panel-review article').length === 2)
+    const first = reviewPanel.locator('article').first()
+    await first.locator('button[aria-expanded]').click()
+    await first.getByRole('button', { name: '移除', exact: true }).click()
+    await first.getByText('移除这张复盘？', { exact: true }).waitFor()
+    await first.getByRole('button', { name: '取消', exact: true }).click()
+    assert.equal(reviewResults.length, 2)
+    await first.getByRole('button', { name: '移除', exact: true }).click()
+    await first.getByRole('button', { name: '确认移除', exact: true }).click()
+    await page.waitForFunction(() => document.querySelectorAll('#pw-evo-panel-review article').length === 1)
+    assert.equal(reviewResults.length, 1)
+    assert.equal(reviewPosts.at(-1).action, 'remove')
+    reviewResults = []
   })
   await check('report annotation respects composition input and saves by Enter without losing the document', async () => {
     await mount('daily-report')
@@ -1046,21 +1512,57 @@ try {
         }
         await page.screenshot({ path: join(output, key + '-' + width + '.png') })
         if (key === 'evolution' && width === 420) {
-          await page.getByRole('button', { name: '记录失败', exact: true }).click()
-          await page.getByLabel('失败原因与证据位置').fill('保留输入并检查窄容器下的编辑距离。')
-          await page.getByRole('button', { name: '保存记录' }).scrollIntoViewIfNeeded()
+          await page.locator('#pw-evo-panel-project article').first().getByRole('button', { name: '编辑', exact: true }).click()
+          await page.getByLabel('问题描述').fill('保留截图、文字和窄容器下的编辑距离。')
+          await page.getByRole('button', { name: '保存卡片' }).scrollIntoViewIfNeeded()
           await page.screenshot({ path: join(output, 'evolution-editor-420.png') })
-          await page.getByRole('button', { name: '取消记录' }).click()
+          await page.getByRole('button', { name: '取消' }).click()
         }
       }
     }
     evolution = []
     await mount('archive')
     await mount('evolution')
-    await page.getByText('在下方输入文件中填写需求或问题，再点「读取事项」。').waitFor()
+    await page.getByText('还没有记录。问题、想法或截图都可以先放在这里。').waitFor()
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 0 })
     await page.screenshot({ path: join(output, 'evolution-empty-420.png') })
+  })
+  await check('panel remounts paint cached content before slow status requests finish', async () => {
+    const waitForStatus = path => page.waitForResponse(response => new URL(response.url()).pathname === path)
+    const assertLoaded = async path => {
+      const response = waitForStatus(path)
+      const hold = holdAPI(path)
+      await mount(path === '/archive/status' ? 'archive'
+        : path === '/report/status' ? 'daily-report'
+          : path === '/session-sync/status' ? 'session-sync' : 'evolution')
+      await hold.entered
+      await paint()
+      assert.equal(await page.getByText(/正在读取|读取中…/).count(), 0, `${path} should render cached content immediately`)
+      hold.release()
+      await response
+    }
+
+    await assertLoaded('/archive/status')
+    assert.equal(await page.getByText(/24 份文档/).count(), 1)
+
+    await assertLoaded('/report/status')
+    assert.equal(await page.getByRole('heading', { name: '工作日报', exact: true }).count(), 1)
+
+    await assertLoaded('/session-sync/status')
+    assert.equal(await page.getByLabel('cron 表达式', { exact: true }).count(), 1)
+
+    await assertLoaded('/evolution/status')
+    await page.getByText('还没有记录。问题、想法或截图都可以先放在这里。').waitFor()
+
+    const response = waitForStatus('/report/interaction-review/status')
+    const hold = holdAPI('/report/interaction-review/status')
+    await page.getByRole('tab', { name: 'AI 使用复盘', exact: true }).click()
+    await hold.entered
+    await paint()
+    assert.equal(await page.getByText('正在读取复盘记录…', { exact: true }).count(), 0)
+    hold.release()
+    await response
   })
   assert.deepEqual(errors, [], 'browser errors')
   assert.deepEqual(httpErrors, [{ path: '/session-sync/config', status: 400 }, { path: '/session-sync/config', status: 400 }], 'only intentional invalid cron/path requests may fail')

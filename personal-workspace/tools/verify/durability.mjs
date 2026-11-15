@@ -3,7 +3,7 @@
  * 数据完整性自检：重启/换机前先确认"该在的东西都在，而且能解析"。
  *
  * 它不判断业务正确性，只判断可恢复性：
- *   - 索引、状态、发布记录是不是合法 JSON
+ *   - 索引、问题卡片元数据、复盘元数据和发布记录是否可解析
  *   - 归档索引里的副本是否真的在磁盘上
  *   - 备份与候选目录结构是否正常
  *   - 数据版本文件是否存在
@@ -14,6 +14,9 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+
+const CARD_META_START = '<!-- pdsh-evolution-card\n'
+const CARD_META_END = '\n-->'
 
 const args = process.argv.slice(2)
 function argOf(name, fallback) {
@@ -33,6 +36,24 @@ async function readJson(file) {
     return JSON.parse(await readFile(file, 'utf8'))
   } catch (_error) {
     return null
+  }
+}
+
+async function validIssueCard(folder, id) {
+  const markdown = join(folder, 'card.md')
+  if (!existsSync(markdown)) {
+    const legacy = await readJson(join(folder, 'card.json'))
+    return Boolean(legacy && legacy.id === id)
+  }
+  const source = await readFile(markdown, 'utf8')
+  if (!source.startsWith(CARD_META_START)) return false
+  const end = source.indexOf(CARD_META_END, CARD_META_START.length)
+  if (end < 0) return false
+  try {
+    const metadata = JSON.parse(source.slice(CARD_META_START.length, end))
+    return Boolean(metadata && metadata.id === id)
+  } catch (_error) {
+    return false
   }
 }
 
@@ -68,9 +89,35 @@ async function main() {
     }
   }
 
-  // 自进化状态
-  const items = await readJson(join(data, 'evolution', 'state', 'items.json'))
-  record('自进化状态', Boolean(items), items ? (items.items || []).length + ' 条' : '缺失或解析失败')
+  // 项目问题卡片
+  const issuesRoot = join(data, 'evolution', 'issues')
+  const issueDirs = existsSync(issuesRoot)
+    ? (await readdir(issuesRoot, { withFileTypes: true })).filter(entry => entry.isDirectory())
+    : []
+  let invalidIssues = 0
+  for (const entry of issueDirs) {
+    if (!(await validIssueCard(join(issuesRoot, entry.name), entry.name))) invalidIssues += 1
+  }
+  record('项目问题卡片', invalidIssues === 0,
+    issueDirs.length ? `${issueDirs.length - invalidIssues} 张可读 / ${issueDirs.length} 张` : '尚未创建')
+
+  // AI 使用复盘卡片：配置和每张卡片的元数据都必须可解析，正文必须存在
+  const reviewsRoot = join(data, 'evolution', 'reviews')
+  if (!existsSync(reviewsRoot)) {
+    record('AI 使用复盘卡片', true, '尚未创建')
+  } else {
+    const config = await readJson(join(reviewsRoot, 'config.json'))
+    const cards = (await readdir(reviewsRoot))
+      .filter(name => name.endsWith('.json') && name !== 'config.json')
+    let invalidReviews = 0
+    for (const name of cards) {
+      const meta = await readJson(join(reviewsRoot, name))
+      if (!meta || !meta.id || !meta.textFile || !existsSync(join(reviewsRoot, meta.textFile))) invalidReviews += 1
+    }
+    const configOk = !existsSync(join(reviewsRoot, 'config.json')) || Boolean(config)
+    record('AI 使用复盘卡片', configOk && invalidReviews === 0,
+      configOk ? `${cards.length - invalidReviews} 张可读 / ${cards.length} 张` : 'config.json 解析失败')
+  }
 
   // 发布记录
   const manifest = await readJson(join(data, 'release', 'manifest.json'))
@@ -91,7 +138,7 @@ async function main() {
   ))).some(Boolean)
   record('今日日报', true, hasReport ? '存在' : '尚未生成')
 
-  // 目录可读
+  // 目录可读；documents、archive、daily-report 为旧数据目录，保留检查以支持恢复。
   for (const dir of ['documents', 'archive', 'reports', 'daily-report', 'evolution', 'logs']) {
     const path = join(data, dir)
     if (!existsSync(path)) {

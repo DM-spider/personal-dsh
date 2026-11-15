@@ -1,6 +1,6 @@
 {
   "name": "@local/plugin-daily-report",
-  "version": "0.8.0",
+  "version": "0.9.3",
   "private": true,
   "type": "module",
   "description": "Daily, weekly and monthly work reports from local agent sessions, with configurable sources and outputs",
@@ -12,6 +12,7 @@
   },
   "files": [
     "index.js",
+    "interaction-review.js",
     "client.js",
     "codex-source.js",
     "claude-source.js",

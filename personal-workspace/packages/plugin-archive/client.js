@@ -94,6 +94,12 @@ window.__ModuleLoader__.load({
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } }, rows)
     }
 
+    let archiveWarm = null
+    const archiveWarmPromise = callJson(STATUS_URL).then(result => {
+      if (result?.ok && !archiveWarm) archiveWarm = result
+      return archiveWarm
+    }).catch(() => null)
+
     const ARC_RULES = [
       '.pw-arc-ghost:hover,.pw-arc-menu-item:hover{background:' + C.layer1 + '}',
       '.pw-arc-add:hover{border-color:' + C.brand + ';color:' + C.brand + '}',
@@ -102,7 +108,7 @@ window.__ModuleLoader__.load({
     ].join('\n')
 
     function Workbench() {
-      const [status, setStatus] = useState(null)
+      const [status, setStatus] = useState(archiveWarm)
       const [busy, setBusy] = useState('')
       const [note, setNote] = useState(null)
       const [newRoot, setNewRoot] = useState('')
@@ -124,8 +130,19 @@ window.__ModuleLoader__.load({
           setNote({ tone: 'err', text: '读取状态失败：' + (result.error || '') })
           return
         }
+        archiveWarm = result
         setStatus(result)
       }, [])
+
+      useEffect(() => {
+        let cancelled = false
+        if (!status) {
+          archiveWarmPromise.then(result => {
+            if (!cancelled && alive.current && result) setStatus(result)
+          })
+        }
+        return () => { cancelled = true }
+      }, [status])
 
       useEffect(() => {
         alive.current = true
@@ -322,7 +339,7 @@ window.__ModuleLoader__.load({
               h('div', null,
                 h('h1', { style: S.title }, '文档归档'),
               ),
-              h('button', { type: 'button', style: S.primary, disabled: Boolean(busy) || !status, onClick: run }, busy === 'run' ? '归档中…' : '立即归档'),
+              h('button', { type: 'button', style: Boolean(busy) || !status ? S.primaryDisabled : S.primary, disabled: Boolean(busy) || !status, onClick: run }, busy === 'run' ? '归档中…' : '立即归档'),
             ),
             h('div', { style: S.metaLine }, metaLine),
           ),
@@ -390,8 +407,8 @@ window.__ModuleLoader__.load({
                           },
                           style: S.input,
                         }),
-                        h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, disabled: Boolean(busy), onClick: addStandalone }, '创建'),
                         h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, onClick: () => setCreatingStandalone(false) }, '取消'),
+                        h('button', { type: 'button', style: S.commit, disabled: Boolean(busy), onClick: addStandalone }, '创建'),
                       )
                     : null,
                   pending.map((item) =>
@@ -503,8 +520,8 @@ window.__ModuleLoader__.load({
                               },
                               style: S.input,
                             }),
-                            h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, disabled: Boolean(busy), onClick: confirmNewProject }, '创建并分类'),
                             h('button', { type: 'button', className: 'pw-arc-ghost', style: S.ghost, onClick: () => setCreatingFor(null) }, '取消'),
+                            h('button', { type: 'button', style: S.commit, disabled: Boolean(busy), onClick: confirmNewProject }, '创建并分类'),
                           )
                         : null,
                     ),
@@ -595,6 +612,7 @@ window.__ModuleLoader__.load({
     const S = {
       ...BASE_STYLES,
       iconButton: BASE_STYLES.ghost,
+      commit: { ...BASE_STYLES.primary, height: 34, minWidth: 64, padding: '0 14px', fontSize: 12 },
       createRow: { display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0 10px' },
       pendingList: { marginTop: 4, borderTop: '1px solid ' + C.border },
       pendingItem: { borderBottom: '1px solid ' + C.border },
@@ -609,16 +627,21 @@ window.__ModuleLoader__.load({
       menuName: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       menuCount: { fontSize: 11, color: C.faint, flex: '0 0 auto' },
       menuDivider: { height: 1, background: C.border, margin: '4px 2px' },
-      syncForm: { display: 'flex', flexDirection: 'column', gap: 18, marginTop: 16, maxWidth: 880 },
+      syncForm: { display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 880 },
       syncField: { display: 'grid', gridTemplateColumns: '96px minmax(0, 1fr)', alignItems: 'center', columnGap: 20, rowGap: 8, minWidth: 0 },
       syncLabel: { fontSize: 13, fontWeight: 500, color: C.dim, lineHeight: '22px' },
+      syncPaths: { display: 'grid', gap: 28, marginTop: 28, paddingTop: 20, borderTop: '1px solid ' + C.border, maxWidth: 880 },
+      syncPathBlock: { display: 'grid', gap: 8, minWidth: 0 },
+      syncPathDesc: { margin: 0, fontSize: 12, color: C.dim, lineHeight: 1.8 },
+      textButton: { justifySelf: 'start', border: 0, background: 'transparent', color: C.brand, padding: 0, minHeight: 28, fontSize: 12, fontFamily: 'inherit', cursor: 'pointer' },
     }
 
     // 面板打开前就预取一次状态，之后再进来直接用缓存渲染，不再闪“正在读取”。
     let sessionSyncWarm = null
-    callJson('/session-sync/status').then((result) => {
-      if (result && result.ok) sessionSyncWarm = result
-    }).catch(() => {})
+    const sessionSyncWarmPromise = callJson('/session-sync/status').then((result) => {
+      if (result?.ok && !sessionSyncWarm) sessionSyncWarm = result
+      return sessionSyncWarm
+    }).catch(() => null)
 
     function SessionSyncPanel() {
       const labels = { dsh: 'DSH', codex: 'Codex', claude: 'Claude Code', workbuddy: 'WorkBuddy' }
@@ -634,6 +657,14 @@ window.__ModuleLoader__.load({
       const loadSequence = useRef(0)
       const running = useRef(false)
       const alive = useRef(true)
+      useEffect(() => {
+        if (state) return undefined
+        let cancelled = false
+        sessionSyncWarmPromise.then(result => {
+          if (!cancelled && alive.current && result) setState(result)
+        })
+        return () => { cancelled = true }
+      }, [state])
       const refresh = useCallback(async () => {
         if (writing.current) return
         const version = revision.current
@@ -703,7 +734,7 @@ window.__ModuleLoader__.load({
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
               h('h1', { style: S.title }, '会话'),
-              h('button', { type: 'button', style: S.primary, disabled: true }, '同步'))),
+              h('button', { type: 'button', style: S.primaryDisabled, disabled: true }, '同步'))),
           h(Notice, { note }),
           h(Record, { title: '最近同步', empty: '正在读取…', stats: [], body: [] }),
           h(Section, { title: '同步设置', body: h('div', { style: S.empty }, '正在读取…') })))
@@ -722,7 +753,7 @@ window.__ModuleLoader__.load({
             h('div', { style: S.headerTop },
               h('div', null, h('h1', { style: S.title }, '会话'),
                 h('div', { style: S.subtitle }, collector ? '收集端' : '上传端 · 最近 ' + config.windowDays + ' 天')),
-              h('button', { type: 'button', style: S.primary, disabled: blocked || !config.repository, onClick: run }, running.current || state.busy ? '同步中…' : collector ? '立即拉取' : '立即上传'))),
+              h('button', { type: 'button', style: blocked || !config.repository ? S.primaryDisabled : S.primary, disabled: blocked || !config.repository, onClick: run }, running.current || state.busy ? '同步中…' : collector ? '立即拉取' : '立即上传'))),
           h(Notice, { note }),
           h(Record, {
             title: '最近同步',
@@ -753,9 +784,11 @@ window.__ModuleLoader__.load({
                 onChange: () => save({ cron: cron.trim().replace(/\s+/g, ' '), enabled: !config.enabled }) }),
             ],
           }),
-          h('section', { className: 'pw-panel-section pw-sync-settings', 'aria-labelledby': 'sync-settings-title', style: S.section },
-            h('h2', { id: 'sync-settings-title', style: { ...S.sectionTitle, marginBottom: 12 } }, '同步设置'),
-            h('div', { style: S.syncForm, className: 'pw-sync-form' },
+          h('div', { className: 'pw-sync-settings' },
+            h(Section, {
+              title: '同步设置',
+              body: h(React.Fragment, null,
+              h('div', { style: S.syncForm, className: 'pw-sync-form' },
                 h('div', { style: S.syncField, className: 'pw-sync-field' }, h('label', { htmlFor: 'sync-role', style: S.syncLabel }, '本机角色'),
                   h('select', { id: 'sync-role', value: config.role, disabled: blocked, style: { ...S.input, background: C.layer1, fontFamily: 'inherit', flex: '0 0 auto', width: 168, justifySelf: 'start' }, onChange: event => save({ role: event.target.value }) },
                     h('option', { value: 'collector' }, '收集端'), h('option', { value: 'uploader' }, '上传端'))),
@@ -776,24 +809,33 @@ window.__ModuleLoader__.load({
                         else save({ windowDays: days })
                       },
                       onKeyDown: event => { if (event.key === 'Enter') event.currentTarget.blur() } }),
-                    h('span', { style: { fontSize: 12, color: C.dim } }, '天'))) : null,
-                h('div', { style: S.syncField, className: 'pw-sync-field' },
-                  h('span', { style: S.syncLabel }, '会话仓库'),
-                  h('div', { style: { minWidth: 0 } }, config.repository
+                    h('span', { style: { fontSize: 12, color: C.dim } }, '天'))) : null),
+              h('div', { style: S.syncPaths, className: 'pw-sync-paths' },
+                h('div', { style: S.syncPathBlock, className: 'pw-sync-path-block pw-sync-repository' },
+                  h('h3', { style: S.sectionTitle }, '会话仓库'),
+                  config.repository
                     ? h(PathList, { rows: [{ path: config.repository }], busy: blocked, onRemove: () => save({ repository: '', enabled: false }) })
-                    : h(AddRow, { value: newRepository, placeholder: '填写会话仓库目录', busy: blocked, onChange: setNewRepository, onAdd: addRepository })))),
-            config.role === 'uploader' ? h('div', { className: 'pw-sync-sources', 'aria-labelledby': 'sync-sources-title', style: { marginTop: 28, paddingTop: 20, borderTop: '1px solid ' + C.border, maxWidth: 880 } },
-                h('h3', { id: 'sync-sources-title', style: S.sectionTitle }, '会话来源'),
-                h('p', { style: S.subtitle }, '上传时按会话的实际项目文件夹归档'),
-                config.categories?.length === 0 ? h('p', { style: S.subtitle }, '此前设定的采集目录列表为空，当前不会上传会话') : null,
-                h('div', { style: S.list, className: 'pw-path-list' }, config.sources.map((source, index) => h('div', { key: source.kind + ':' + source.path, style: S.pathRow, className: 'pw-path-row pw-source-row' },
-                  h('div', { style: { ...S.pathField, minWidth: 0 }, className: 'pw-path-field' },
-                    h('span', { style: S.fieldPath }, source.kind === 'dsh' ? 'DSH 会话记录' : source.path)),
-                  h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', disabled: blocked, 'aria-label': '移除 ' + (labels[source.kind] || source.path), onClick: () => save({ sources: config.sources.filter((_, position) => position !== index) }) }, '移除')))),
-                h(AddRow, { value: newPath, placeholder: '填写会话目录', busy: blocked, onChange: setNewPath, onAdd: addSource }),
-                !config.sources.some(source => source.kind === 'dsh') ? h('button', { type: 'button', style: { ...S.ghost, marginTop: 8 }, disabled: blocked,
-                  onClick: () => save({ sources: [...config.sources, { kind: 'dsh', path: '', enabled: true }] }) }, '添加 DSH 会话') : null,
-            ) : null),
+                    : h(AddRow, { value: newRepository, placeholder: '填写会话仓库目录', busy: blocked, onChange: setNewRepository, onAdd: addRepository })),
+                config.role === 'uploader' ? h('div', { style: S.syncPathBlock, className: 'pw-sync-path-block pw-sync-sources' },
+                  h('h3', { id: 'sync-sources-title', style: S.sectionTitle }, '会话来源'),
+                  h('p', { style: S.syncPathDesc }, '上传时按会话的实际项目文件夹归档'),
+                  config.categories?.length === 0 ? h('p', { style: S.syncPathDesc }, '此前设定的采集目录列表为空，当前不会上传会话') : null,
+                  h(PathList, {
+                    busy: blocked,
+                    rows: config.sources.map((source, index) => ({
+                      key: source.kind + ':' + source.path,
+                      path: source.kind === 'dsh' ? 'DSH 会话记录' : source.path,
+                      removeLabel: labels[source.kind] || source.path,
+                      onRemove: () => save({ sources: config.sources.filter((_, position) => position !== index) }),
+                    })),
+                    empty: '尚未添加会话来源',
+                  }),
+                  h(AddRow, { value: newPath, placeholder: '填写会话目录', busy: blocked, onChange: setNewPath, onAdd: addSource }),
+                  !config.sources.some(source => source.kind === 'dsh') ? h('button', { type: 'button', style: S.textButton, disabled: blocked,
+                    onClick: () => save({ sources: [...config.sources, { kind: 'dsh', path: '', enabled: true }] }) }, '添加 DSH 会话来源') : null,
+                ) : null)),
+            }),
+          ),
         ))
     }
 
@@ -810,11 +852,13 @@ window.__ModuleLoader__.load({
         dim: 'var(--dsw-alias-label-secondary, #596579)',
         faint: 'var(--dsw-alias-label-tertiary, rgba(17,24,39,0.45))',
         brand: 'var(--dsw-alias-brand-primary, #2563eb)',
+        onBrand: 'var(--dsw-alias-bg-base, #fff)',
         ok: 'var(--dsw-alias-state-success-primary, #16804a)',
         warn: 'var(--dsw-alias-state-warn-primary, #946200)',
         err: 'var(--dsw-alias-state-error-primary, #c53639)',
       }
       const mono = 'ui-monospace, SFMono-Regular, Consolas, monospace'
+      const primary = { border: '1px solid ' + C.brand, background: C.brand, color: C.onBrand, borderRadius: 9, padding: '0 20px', height: 38, minWidth: 94, fontSize: 13, fontWeight: 550, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }
       const S = {
         input: { flex: 1, minWidth: 0, border: '1px solid ' + C.border, background: C.base, color: C.text, borderRadius: 8, padding: '0 12px', height: 36, fontSize: 12, fontFamily: 'inherit', boxSizing: 'border-box' },
         root: { height: '100%', overflow: 'auto', scrollbarGutter: 'stable', overflowAnchor: 'none', background: C.layer1, color: C.text, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, containerType: 'inline-size' },
@@ -831,7 +875,8 @@ window.__ModuleLoader__.load({
         desc: { marginTop: 4, fontSize: 12, color: C.dim, lineHeight: 1.8, maxWidth: 640 },
         tools: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
         body: { marginTop: 18 },
-        primary: { border: '1px solid ' + C.brand, background: C.brand, color: '#fff', borderRadius: 9, padding: '0 20px', height: 38, minWidth: 94, fontSize: 13, fontWeight: 550, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
+        primary,
+        primaryDisabled: { ...primary, border: '1px solid ' + C.border, background: C.layer2, color: C.dim, cursor: 'default', opacity: 1 },
         ghost: { border: '1px solid ' + C.borderStrong, background: C.base, color: C.text, borderRadius: 8, padding: '0 14px', height: 34, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' },
         time: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '0 10px', height: 34, fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' },
         cron: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '0 10px', height: 34, width: 152, fontSize: 13, fontFamily: mono, boxSizing: 'border-box' },
@@ -852,10 +897,10 @@ window.__ModuleLoader__.load({
       const css = [
         '.pw-panel *{box-sizing:border-box}',
         '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel textarea{font-family:inherit}',
-        '.pw-panel textarea:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
+        '.pw-panel textarea:focus,.pw-panel textarea:focus-visible{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         '.pw-panel button:not(:disabled):hover{filter:brightness(.97)}',
         '@media(prefers-reduced-motion:reduce){.pw-panel *{transition:none!important;scroll-behavior:auto!important}}',
-        '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary{transition:background .15s,border-color .15s}',
+        '.pw-panel button,.pw-panel input,.pw-panel select,.pw-panel summary,.pw-panel textarea{transition:background .15s,border-color .15s,box-shadow .15s}',
         '.pw-panel :is(button,input,select,summary):focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
         '.pw-panel :is(input,select):focus-visible{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         '.pw-panel button:disabled{cursor:default}',
@@ -901,9 +946,9 @@ window.__ModuleLoader__.load({
           details.length ? h('div', { className: 'pw-record-body', style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 } }, details) : null)
       }
       function Switch({ checked, onChange, disabled, label = '定时任务' }) {
-        return h('button', { type: 'button', role: 'switch', 'aria-label': label, 'aria-checked': Boolean(checked), onClick: onChange, disabled,
+        return h('button', { type: 'button', role: 'switch', className: 'pw-switch', 'aria-label': label, 'aria-checked': Boolean(checked), onClick: onChange, disabled,
           style: { display: 'inline-flex', alignItems: 'center', justifyContent: checked ? 'flex-end' : 'flex-start', width: 38, height: 22, padding: 2, border: 0, borderRadius: 999, background: checked ? C.brand : C.borderStrong, cursor: 'pointer', flex: '0 0 auto' } },
-        h('span', { style: { width: 18, height: 18, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,.18)' } }))
+        h('span', { className: 'pw-switch-knob', style: { width: 18, height: 18, borderRadius: '50%', background: checked ? C.onBrand : '#fff', boxShadow: '0 1px 2px rgba(0,0,0,.18)' } }))
       }
       function PathList({ rows = [], empty = '暂无配置', onRemove, busy }) {
         if (!rows.length) return h('div', { style: S.empty }, empty)
@@ -912,7 +957,7 @@ window.__ModuleLoader__.load({
             h('span', { style: S.fieldPath }, row.path),
             row.inactive ? h('span', { style: { fontSize: 12, color: C.dim, flex: '0 0 auto' } }, '未启用') :
             row.readable === false ? h('span', { style: { fontSize: 12, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null),
-          row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + row.path, disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
+          row.onRemove || onRemove ? h('button', { type: 'button', style: { ...S.fieldAction, color: C.err }, className: 'pw-path-remove', 'aria-label': '移除 ' + (row.removeLabel || row.path), disabled: busy, onClick: row.onRemove || (() => onRemove(row)) }, '移除') : null)))
       }
       function AddRow({ value, onChange, onAdd, placeholder, busy }) {
         const disabled = busy || !value.trim()

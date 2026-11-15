@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Workspace navigation",
-    "description": "PDSH group in the sidebar footer; expands to the entries registered by each panel plugin."
+    "title": "PDSH",
+    "description": "PDSH launcher in the sidebar footer; opens the entries registered by each panel plugin above the button or beside the icon rail."
   }
 }

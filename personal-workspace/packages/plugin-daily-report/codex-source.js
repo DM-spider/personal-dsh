@@ -77,6 +77,7 @@ async function parseRollout(path, window) {
   let current = null
   let sessionId = ''
   let cwd = ''
+  let interactionOrigin = 'unknown'
 
   const ensure = (at) => {
     if (!current) {
@@ -101,6 +102,8 @@ async function parseRollout(path, window) {
     if (row.type === 'session_meta') {
       sessionId = String(payload.id || payload.session_id || '')
       cwd = String(payload.cwd || '')
+      interactionOrigin = payload.source === 'subagent' || (payload.source && typeof payload.source === 'object' && payload.source.subagent) ? 'agent' : 'human'
+      if (window.humanOnly && interactionOrigin === 'agent') return null
       continue
     }
     if (at < window.start || at >= window.end) continue
@@ -182,6 +185,7 @@ async function parseRollout(path, window) {
   return {
     id: 'codex:' + (sessionId || path),
     source: 'codex',
+    interactionOrigin,
     title,
     cwd,
     turns: kept,
@@ -195,7 +199,7 @@ async function parseRollout(path, window) {
  */
 export async function collectCodexRange(options) {
   const root = options.root || join(homedir(), '.codex', 'sessions')
-  const window = { start: options.start, end: options.end }
+  const window = { start: options.start, end: options.end, humanOnly: Boolean(options.humanOnly) }
   const sessions = []
   const unreadable = []
   let found = 0

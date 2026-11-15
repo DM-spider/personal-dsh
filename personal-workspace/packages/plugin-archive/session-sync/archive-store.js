@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { hash, pathKey, projectOf, safeName } from './sources.js'
 
 const FORMAT = 'personal-session-archive/v1'
-export function archiveSessionDirectory(session) {
+function archiveSessionDirectory(session) {
   const category = safeName(session.category || session.project.key)
   const project = session.project.name || projectOf(session.cwd, session.project.path)?.key || category
   const name = project.toLowerCase(), safe = safeName(name).replace(/^\./, '_')
