@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const ANNOTATION_QUOTE_LIMIT = 600
     const ANNOTATION_BLOCK_LIMIT = 800
 
-    const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', workbuddy: 'WorkBuddy' }
+    const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', alma: 'Alma', opencode: 'OpenCode', workbuddy: 'WorkBuddy' }
 
     const SCOPES = [
       { key: 'work', label: '工作' },
@@ -1043,7 +1043,7 @@ window.__ModuleLoader__.load({
                 period !== 'daily' && meta?.dailies ? { label: '日报', value: meta.dailies.used.length + ' 天' } : null,
                 stats ? { label: period === 'daily' ? '会话' : '会话累计', value: stats.sessions || 0 } : null,
                 stats?.errors ? { label: '报错', value: stats.errors, tone: 'err' } : null,
-                ...['dsh', 'codex', 'claude', 'workbuddy']
+                ...['dsh', 'codex', 'claude', 'alma', 'opencode', 'workbuddy']
                   .filter(name => counts?.[name])
                   .map(name => ({ label: SOURCE_LABEL[name], value: counts[name] })),
                 meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
@@ -1176,7 +1176,7 @@ window.__ModuleLoader__.load({
               h('summary', { style: S.settingsSummary }, '来源与存储设置'),
               h(Section, {
                 title: '会话来源',
-                desc: '添加本机会话目录或 Git 同步库',
+                desc: '添加本机会话目录、Alma / OpenCode 数据库或 Git 同步库',
                 body: h(
                   'div',
                   null,
@@ -1193,7 +1193,7 @@ window.__ModuleLoader__.load({
                   }),
                   h(AddRow, {
                     value: newSource,
-                    placeholder: '填写会话目录或同步库路径',
+                    placeholder: '填写会话目录、Alma / OpenCode 数据库或同步库路径',
                     busy: blocked,
                     onChange: setNewSource,
                     onAdd: addSource,

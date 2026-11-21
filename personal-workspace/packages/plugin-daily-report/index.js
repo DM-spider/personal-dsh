@@ -5,7 +5,7 @@
  *   日报 —— 逐轮明细，支持独立 cron 定时生成；
  *   周报 / 月报 —— 汇总日报，支持独立 cron 定时生成。
  *
- * 来源：dsh 会话（宿主日志）、Codex、Claude Code，来源目录可在面板里增删。
+ * 来源：dsh 会话（宿主日志）、Codex、Claude Code、Alma、OpenCode，来源目录可在面板里增删。
  * 输出：一个或多个目录，第一份为主库，其余各写一份同样的报告。
  *
  * 三条硬规矩（沿用 V1 方案）：
@@ -19,6 +19,8 @@ import { access, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { collectAlmaRange, resolveAlmaDatabase } from './alma-source.js'
+import { collectOpenCodeRange, resolveOpenCodeDatabase } from './opencode-source.js'
 import { collectClaudeRange } from './claude-source.js'
 import { collectCodexRange } from './codex-source.js'
 import { containsPath, localProjectResolver, matchProject, migrateProjects, normalizeProjectRoots, normalizeProjects, projectNameKey } from './project-scope.js'
@@ -29,7 +31,7 @@ import { registerInteractionReview } from './interaction-review.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.9.3'
+const VERSION = '0.9.5'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 
@@ -48,7 +50,7 @@ const MAX_SOURCES = 12
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 
 const PERIODS = ['daily', 'weekly', 'monthly']
-const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude Code', workbuddy: 'WorkBuddy', sync: '同步会话仓库', unknown: '未识别' }
+const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude Code', alma: 'Alma', opencode: 'OpenCode', workbuddy: 'WorkBuddy', sync: '同步会话仓库', unknown: '未识别' }
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
 const clockFormat = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false })
@@ -290,6 +292,16 @@ function defaultSources() {
 }
 
 async function detectKind(path) {
+  const info = await stat(path).catch(() => null)
+  if (!info) return 'unknown'
+  // Alma 与 OpenCode 的会话都是 SQLite 库：可以选库文件，也可以选放库的数据目录。
+  if (info.isFile()) {
+    if (/chat_threads\.db$/i.test(path)) return 'alma'
+    if (/opencode\.db$/i.test(path)) return 'opencode'
+    return 'unknown'
+  }
+  if (existsSync(join(path, 'chat_threads.db'))) return 'alma'
+  if (existsSync(join(path, 'opencode.db'))) return 'opencode'
   if (await archiveRootOf(path)) return 'sync'
   if (/[\\/]\.workbuddy(?:-ai)?[\\/]/i.test(path)) return 'workbuddy'
   let entries = []
@@ -334,7 +346,7 @@ function normalizeSources(list) {
     seen.add(path.toLowerCase())
     sources.push({
       id: 'src-' + createHash('sha1').update(path.toLowerCase()).digest('hex').slice(0, 8),
-      kind: ['codex', 'claude', 'workbuddy', 'sync'].includes(kind) ? kind : 'unknown',
+      kind: ['codex', 'claude', 'alma', 'opencode', 'workbuddy', 'sync'].includes(kind) ? kind : 'unknown',
       label: String(raw.label || '').trim() || '',
       path,
       enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
@@ -454,10 +466,11 @@ async function writeConfig(rt, patch) {
           if (prepared.some(source => source.path && containsPath(source.path, row.path) && containsPath(row.path, source.path))) {
             throw new Error('这个会话目录已添加。')
           }
-          if (!(await stat(row.path).catch(() => null))?.isDirectory()) throw new Error('会话目录不存在或无法访问。')
+          const info = await stat(row.path).catch(() => null)
+          if (!info || (!info.isDirectory() && !info.isFile())) throw new Error('会话目录不存在或无法访问。')
           if (prepared.length >= MAX_SOURCES) throw new Error('最多可添加 ' + MAX_SOURCES + ' 个会话来源。')
           row.kind = await detectKind(row.path)
-          if (row.kind === 'unknown') throw new Error('未识别到会话记录，请选择 Agent 会话目录或已下载的 Git 会话库。')
+          if (row.kind === 'unknown') throw new Error('未识别到会话记录，请选择 Agent 会话目录、Alma / OpenCode 数据库或已下载的 Git 会话库。')
         }
       }
       prepared.push(row)
@@ -918,6 +931,28 @@ async function collectSessions(ctx, cfg, range, scope, { allProjects = false } =
       continue
     }
 
+    if (source.kind === 'opencode') {
+      const out = await collectOpenCodeRange({ root: source.path, start: range.start, end: range.end, humanOnly: allProjects })
+      report.files.opencode = (report.files.opencode || 0) + (out.files || 0)
+      for (const session of out.sessions) {
+        const entry = sessionEntry(session, mergeContinuations(session.turns))
+        if (keep(entry)) sessions.push(entry)
+      }
+      for (const item of out.unreadable || []) report.unreadable.push({ source: 'opencode', ...item })
+      continue
+    }
+
+    if (source.kind === 'alma') {
+      const out = await collectAlmaRange({ root: source.path, start: range.start, end: range.end, humanOnly: allProjects })
+      report.files.alma = (report.files.alma || 0) + (out.files || 0)
+      for (const session of out.sessions) {
+        const entry = sessionEntry(session, mergeContinuations(session.turns))
+        if (keep(entry)) sessions.push(entry)
+      }
+      for (const item of out.unreadable || []) report.unreadable.push({ source: 'alma', ...item })
+      continue
+    }
+
     if (source.kind === 'codex' || source.kind === 'claude') {
       const collect = source.kind === 'codex' ? collectCodexRange : collectClaudeRange
       const out = await collect({ root: source.path, start: range.start, end: range.end, humanOnly: allProjects })
@@ -931,7 +966,7 @@ async function collectSessions(ctx, cfg, range, scope, { allProjects = false } =
   }
 
   const merged = mergeSessionEntries(sessions, sessionEntry).filter(entry => !allProjects || (entry.interactionOrigin !== 'agent' && !agentSessionIds.has(entry.id)))
-  report.counts = { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }
+  report.counts = { dsh: 0, codex: 0, claude: 0, alma: 0, opencode: 0, workbuddy: 0 }
   report.projects = Object.create(null)
   for (const entry of merged) {
     report.counts[entry.source] = (report.counts[entry.source] || 0) + 1
@@ -1373,7 +1408,11 @@ async function readStatus(rt, cfg, scope, period, key, file) {
       label: source.label || SOURCE_LABEL[source.kind] || '其它',
       readable: source.kind === 'dsh'
         ? typeof rt.ctx.sessionQuery?.listSessions === 'function'
-        : source.kind !== 'unknown' && await isReadable(source.path),
+        : source.kind === 'alma'
+          ? Boolean(await resolveAlmaDatabase(source.path))
+          : source.kind === 'opencode'
+            ? Boolean(await resolveOpenCodeDatabase(source.path))
+            : source.kind !== 'unknown' && await isReadable(source.path),
     }))),
     Promise.all(cfg.outputs.map(async path => ({
       path, scopePath: join(path, scope), primary: path === primary, readable: await isReadable(path),
@@ -1858,7 +1897,7 @@ function summarizeDailySections(text, cap) {
 
 function aggregateDailies(dailies) {
   const stats = { sessions: 0, turns: 0, completed: 0, aborted: 0, errored: 0, running: 0, toolCalls: 0, errors: 0 }
-  const counts = { dsh: 0, codex: 0, claude: 0, workbuddy: 0 }
+  const counts = { dsh: 0, codex: 0, claude: 0, alma: 0, opencode: 0, workbuddy: 0 }
   for (const item of dailies) {
     const own = item.meta && item.meta.stats
     if (own) for (const name of Object.keys(stats)) stats[name] += Number(own[name] || 0)
