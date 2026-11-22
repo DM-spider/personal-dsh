@@ -20,7 +20,7 @@ const { chromium } = require('playwright')
 const assets = {
   '/react.js': join(dirname(dependencies.resolve('react/package.json')), 'umd/react.development.js'),
   '/react-dom.js': join(dirname(dependencies.resolve('react-dom/package.json')), 'umd/react-dom.development.js'),
-  '/archive.js': join(root, 'packages/plugin-archive/client.js'),
+  '/session.js': join(root, 'packages/plugin-session-sync/client.js'),
   '/report.js': join(root, 'packages/plugin-daily-report/client.js'),
   '/evolution.js': join(root, 'packages/plugin-evolution/client.js'),
   '/nav.js': join(root, 'packages/plugin-workspace-nav/client.js'),
@@ -49,7 +49,7 @@ window.__ModuleLoader__={load(spec){spec.factory(()=>React).apply({layout:window
   subscribe(name,fn){listeners.add(fn);return ()=>listeners.delete(fn)}
 }})}};
 </script>
-<script src="/archive.js"></script><script src="/report.js"></script><script src="/evolution.js"></script><script src="/nav.js"></script>
+<script src="/session.js"></script><script src="/report.js"></script><script src="/evolution.js"></script><script src="/nav.js"></script>
 <script>
 function App(){
   const [tick,setTick]=React.useState(0);
@@ -101,8 +101,8 @@ try {
   await page.goto(origin)
   await page.getByRole('button', { name: 'PDSH', exact: true }).waitFor()
 
-  await check('PDSH starts collapsed and contains four registered entries', async () => {
-    assert.equal(await page.evaluate(() => Object.keys(window.navEntries).length), 4)
+  await check('PDSH starts collapsed and contains three registered entries', async () => {
+    assert.equal(await page.evaluate(() => Object.keys(window.navEntries).length), 3)
     assert.equal(await page.getByRole('button', { name: 'PDSH', exact: true }).getAttribute('aria-expanded'), 'false')
     assert.equal(await page.locator('.pw-pdsh-item').count(), 0)
   })
@@ -114,7 +114,7 @@ try {
     await trigger.click()
     await page.locator('.pw-pdsh-flyout').waitFor()
     assert.equal(await trigger.getAttribute('aria-expanded'), 'true')
-    assert.deepEqual(await page.locator('.pw-pdsh-item .pw-pdsh-title').allTextContents(), ['归档', '报告', '会话', '改进'])
+    assert.deepEqual(await page.locator('.pw-pdsh-item .pw-pdsh-title').allTextContents(), ['报告', '会话', '改进'])
     assert.deepEqual(await trigger.boundingBox(), triggerBox)
     assert.deepEqual(await page.locator('.foot').boundingBox(), footerBox)
     const flyoutBox = await page.locator('.pw-pdsh-flyout').boundingBox()
@@ -122,8 +122,8 @@ try {
     assert.ok(Math.abs(flyoutBox.width - triggerBox.width) <= 1, 'flyout should match the PDSH width')
     assert.ok(Math.abs(flyoutBox.y + flyoutBox.height - triggerBox.y + 8) <= 2, 'flyout should open 8px above PDSH')
     const glyphs = await page.locator('.pw-pdsh-glyph').evaluateAll(nodes => nodes.map(node => node.innerHTML))
-    assert.equal(glyphs.length, 4)
-    assert.equal(new Set(glyphs).size, 4, 'each panel should have its own glyph')
+    assert.equal(glyphs.length, 3)
+    assert.equal(new Set(glyphs).size, 3, 'each panel should have its own glyph')
     assert.equal(await page.evaluate(() => window.selected), null)
     await page.screenshot({ path: join(output, 'workspace-nav-expanded.png') })
   })
@@ -159,7 +159,7 @@ try {
     const trigger = rail.getByRole('button', { name: 'PDSH', exact: true })
     const triggerBox = await trigger.boundingBox()
     await trigger.click()
-    assert.deepEqual(await rail.locator('.pw-pdsh-item .pw-pdsh-title').allTextContents(), ['归档', '报告', '会话', '改进'])
+    assert.deepEqual(await rail.locator('.pw-pdsh-item .pw-pdsh-title').allTextContents(), ['报告', '会话', '改进'])
     assert.deepEqual(await trigger.boundingBox(), triggerBox)
     assert.ok((await rail.locator('.pw-pdsh-flyout').boundingBox()).x >= triggerBox.x + triggerBox.width - 1)
     await rail.getByRole('button', { name: '会话', exact: true }).click()

@@ -1,8 +1,0 @@
-- insert:
-    - id: archive
-      name: '@local/plugin-archive'
-      config:
-        root: '/Users/jerrywork/Documents/文档库'
-    - id: session-sync
-      name: '@local/plugin-archive/session-sync'
-      config: {}

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Session sync">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#2f6df6"/>
+  <path d="M14 22a4 4 0 0 1 4-4h22a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4H26l-9 7v-7h-1a2 2 0 0 1-2-2z" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M24 26h12M24 32h8" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <path d="M46 44a8 8 0 0 1-11.3 0M46 44v-4M46 44h-4" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

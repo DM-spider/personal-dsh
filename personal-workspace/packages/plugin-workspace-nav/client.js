@@ -7,7 +7,6 @@ window.__ModuleLoader__.load({
 
     const NAV_SLOT = 'workspace.nav.entry'
     const ENTRY_GLYPHS = {
-      archive: 'archive',
       'session-sync': 'session',
       'daily-report': 'report',
       evolution: 'evolution',

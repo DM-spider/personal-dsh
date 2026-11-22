@@ -52,20 +52,17 @@ async function main() {
     process.exit(1)
   }
 
-  // 1) 归档：状态接口返回来源表
-  const archive = await call('GET', '/archive/status')
-  const archiveOk = archive.status === 200 && archive.json && Array.isArray(archive.json.sources)
-  record('归档 · /status', archiveOk, archiveOk ? 'sources=' + archive.json.sources.length + ' files=' + archive.json.fileCount : 'HTTP ' + archive.status)
+  // 1) 会话同步：状态接口返回配置与来源表
+  const sync = await call('GET', '/session-sync/status')
+  const syncOk = sync.status === 200 && sync.json && sync.json.ok === true && sync.json.config && Array.isArray(sync.json.config.sources)
+  record('会话 · /status', syncOk,
+    syncOk ? 'role=' + sync.json.config.role + ' sources=' + sync.json.config.sources.length + ' devices=' + (sync.json.devices || []).length : 'HTTP ' + sync.status)
 
-  // 2) 归档：只读预览必须不写索引（用配置里的第一个来源）
-  if (archiveOk && archive.json.sources.length > 0) {
-    const source = archive.json.sources[0]
-    const preview = await call('POST', '/archive/preview', { sources: [{ id: source.id, path: source.path }] })
-    const previewOk = preview.status === 200 && preview.json && preview.json.dryRun === true && typeof preview.json.count === 'number'
-    record('归档 · /preview', previewOk, previewOk ? 'count=' + preview.json.count + ' errors=' + (preview.json.errors || []).length : 'HTTP ' + preview.status)
-  } else {
-    record('归档 · /preview', false, '没有可用来源，跳过')
-  }
+  // 2) 会话同步：只读导出不写仓库
+  const exported = await call('GET', '/session-sync/v1/export')
+  const exportOk = exported.status === 200 && exported.json && exported.json.ok === true && Array.isArray(exported.json.sessions)
+  record('会话 · /v1/export', exportOk,
+    exportOk ? 'sessions=' + exported.json.sessions.length + ' errors=' + (exported.json.errors || []).length : 'HTTP ' + exported.status)
 
   // 3) 报告：日 / 周 / 月三种周期的状态接口
   for (const period of ['daily', 'weekly', 'monthly']) {

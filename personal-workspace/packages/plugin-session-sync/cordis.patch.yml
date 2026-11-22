@@ -1,0 +1,4 @@
+- insert:
+    - id: session-sync
+      name: '@local/plugin-session-sync'
+      config: {}

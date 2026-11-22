@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Sync",
+    "description": "Collect local Agent sessions and sync them across devices through a dedicated Git repository."
+  }
+}

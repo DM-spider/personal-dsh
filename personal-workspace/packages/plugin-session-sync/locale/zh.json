@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "会话同步",
+    "description": "采集本机 Agent 会话，通过独立 Git 仓库在多台电脑之间同步。"
+  }
+}

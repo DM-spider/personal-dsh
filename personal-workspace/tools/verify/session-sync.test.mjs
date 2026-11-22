@@ -4,14 +4,13 @@ import { mkdir, mkdtemp, readFile, writeFile, rm, copyFile } from 'node:fs/promi
 import { join, resolve, basename, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
-import { createRuntime, runOnce, validateConfig, apply } from '../../packages/plugin-archive/session-sync/index.js'
-import { collectSources, detectSourceKind, DAY, projectOf, createSessionProjectResolver } from '../../packages/plugin-archive/session-sync/sources.js'
-import { atomic, readArchive, saveArchive } from '../../packages/plugin-archive/session-sync/archive-store.js'
-import { git, withRepoLock } from '../../packages/plugin-archive/session-sync/git-store.js'
+import { createRuntime, runOnce, validateConfig, apply } from '../../packages/plugin-session-sync/index.js'
+import { collectSources, detectSourceKind, DAY, projectOf, createSessionProjectResolver } from '../../packages/plugin-session-sync/sources.js'
+import { atomic, readArchive, saveArchive } from '../../packages/plugin-session-sync/archive-store.js'
+import { git, withRepoLock } from '../../packages/plugin-session-sync/git-store.js'
 import { collectArchiveRange, collectWorkBuddyRange, mergeSessionEntries } from '../../packages/plugin-daily-report/sync-source.js'
 import { collectCodexRange } from '../../packages/plugin-daily-report/codex-source.js'
-import { apply as applyArchive } from '../../packages/plugin-archive/index.js'
-import { parseCron, cronMatches, nextCronAt } from '../../packages/plugin-archive/cron.js'
+import { parseCron, cronMatches, nextCronAt } from '../../packages/plugin-session-sync/cron.js'
 
 const fixtures = fileURLToPath(new URL('../../../.fixtures/session-sync-tests', import.meta.url))
 async function scratch(fn) {
@@ -348,7 +347,7 @@ test('offline queues resolve current projects and warn about sessions outside th
 }))
 
 test('shared Git transport core matches and report deduplication preserves repeated tool calls', async () => {
-  const source = fileURLToPath(new URL('../../packages/plugin-archive/session-sync/git-store.js', import.meta.url))
+  const source = fileURLToPath(new URL('../../packages/plugin-session-sync/git-store.js', import.meta.url))
   const copy = fileURLToPath(new URL('../../packages/plugin-daily-report/sync-git.js', import.meta.url))
   // Packages expose different helpers; only the shared transport implementation must match.
   const transport = text => text.replace(/\r\n/g, '\n').replace(/^export /gm, '').split('\nasync function refreshArchive(')[0].trim()
@@ -592,13 +591,11 @@ test('config validation rejects overlapping paths and invalid settings; real rou
   assert.equal(result.config.role, 'uploader'); assert.equal(result.config.cron, '*/15 * * * *')
 }))
 
-test('document and session entries register their own routes without changing bundle lifecycle', () => scratch(async dir => {
+test('session sync registers its own routes without changing bundle lifecycle', () => scratch(async dir => {
   const routes = new Map()
   const ctx = { sessionQuery: {}, effect: (fn, name) => { if (!name.endsWith('.scheduler')) fn() }, webServer: { register: definition => { routes.set(definition.path, definition.handler); return () => {} } } }
-  applyArchive(ctx, { root: join(dir, 'documents') })
-  assert.equal(routes.has('/session-sync/config'), false)
   apply(ctx, { stateRoot: join(dir, 'sync-state') })
-  for (const path of ['/archive/status', '/archive/run', '/archive/config', '/session-sync/status', '/session-sync/config', '/session-sync/run']) assert.equal(typeof routes.get(path), 'function', path)
+  for (const path of ['/session-sync/status', '/session-sync/config', '/session-sync/run', '/session-sync/v1/export']) assert.equal(typeof routes.get(path), 'function', path)
   const req = Readable.from([]); req.method = 'GET'
   let result
   await routes.get('/session-sync/config')(req, { writeHead() {}, end(text) { result = JSON.parse(text) } })
@@ -639,7 +636,7 @@ test('session sync status reads only device checkpoints, while export still vali
   assert.match(after.deviceErrors[0].path, /bad\.json$/)
 }))
 
-test('archive and session share strict cron parsing and Shanghai scheduling', () => {
+test('session sync uses strict cron parsing and Shanghai scheduling', () => {
   const at = value => Date.parse(value)
   assert.equal(parseCron('1/2/3 * * * *'), null)
   assert.equal(parseCron('1-2-3 * * * *'), null)

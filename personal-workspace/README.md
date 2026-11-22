@@ -1,24 +1,23 @@
 # 个人工作平台 · 插件工作区
 
-基于 dsh 桌面版，提供归档、会话、报告和改进四个板块。侧栏脚部的 PDSH 入口统一收纳各面板入口；宽侧栏在入口上方浮出同宽菜单，窄侧栏在图标右侧浮出菜单，可分别启停。
+基于 dsh 桌面版，提供会话、报告和改进三个板块。侧栏脚部的 PDSH 入口统一收纳各面板入口；宽侧栏在入口上方浮出同宽菜单，窄侧栏在图标右侧浮出菜单，可分别启停。
 
 ## 源码与配置
 
 | 包 | 用途 | 配置入口 |
 |---|---|---|
-| `plugin-archive` | 文档归档及独立的 `session-sync` 模块 | `cordis.patch.yml`、面板设置 |
+| `plugin-session-sync` | 跨电脑的 Agent 会话采集、导出与上传 | `cordis.patch.yml`、面板设置 |
 | `plugin-daily-report` | 工作与学习的日报、周报、月报及批注 | `cordis.patch.yml`、面板设置 |
 | `plugin-evolution` | AI 使用复盘与项目问题卡片 | 面板设置、`cordis.patch.yml` |
 | `plugin-workspace-nav` | 侧栏脚部的 PDSH 入口菜单 | `cordis.patch.yml` |
 
 插件通过宿主 `plugin_manager` 的 `install_bundle` 安装，目标为包目录绝对路径。不要直接修改宿主 profile 的包清单。各插件独立打包，不跨插件导入内部实现。
 
-`cordis.patch.yml` 中保留本机使用的安装配置。运行期设置在插件对应的 `.archive`、`.session-sync`、`.report`、`.evolution` 目录，不提交到仓库。本机数据根为仓库下的 `.data`，存放归档副本、报告、改进记录和恢复备份。
+`cordis.patch.yml` 中保留本机使用的安装配置。运行期设置在插件对应的 `.session-sync`、`.report`、`.evolution` 目录，不提交到仓库。本机数据根为仓库下的 `.data`，存放报告、改进记录和恢复备份。
 
 ## 功能与文档
 
 - [使用说明](docs/使用说明.md)：日常操作及路径保存方式。
-- [归档设计](docs/归档设计.md)：文件筛选、去重、副本和撤销语义。
 - [会话同步设计](docs/会话同步设计.md)：角色、Git 仓库及消息协议。
 - [报告设计](docs/报告设计.md)：采集、生成、保存和批注边界。
 - [报告规则](docs/报告规则.md)：日报项目结构、周月报两章结构、事实与表达规范。
@@ -63,4 +62,4 @@ node personal-workspace/tools/verify/workspace-nav.browser.mjs --deps <依赖项
 
 ## 维护约定
 
-代码注释使用简体中文。文件操作先校验路径，归档保持来源只读；不提交聊天、附件、凭据或真实会话样例。保留在用的配置兼容逻辑，避免既有设置失效。
+代码注释使用简体中文。文件操作先校验路径，会话采集保持来源只读；不提交聊天、附件、凭据或真实会话样例。保留在用的配置兼容逻辑，避免既有设置失效。

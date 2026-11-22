@@ -1,4 +1,4 @@
-import { parseCron, nextCronAt } from '../cron.js'
+import { parseCron, nextCronAt } from './cron.js'
 import { homedir, hostname } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'

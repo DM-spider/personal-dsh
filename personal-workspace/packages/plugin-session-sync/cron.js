@@ -1,4 +1,4 @@
-// Five-field cron in Asia/Shanghai, shared by document archive and session sync.
+// Five-field cron in Asia/Shanghai, used by session sync.
 const LIMITS = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]]
 const MINUTE = 60_000
 const SHANGHAI_OFFSET = 8 * 60 * MINUTE
