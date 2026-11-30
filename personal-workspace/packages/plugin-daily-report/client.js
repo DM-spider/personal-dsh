@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const ANNOTATION_QUOTE_LIMIT = 600
     const ANNOTATION_BLOCK_LIMIT = 800
 
-    const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', alma: 'Alma', opencode: 'OpenCode', workbuddy: 'WorkBuddy' }
+    const SOURCE_LABEL = { dsh: 'dsh', codex: 'Codex', claude: 'Claude', alma: 'Alma', opencode: 'OpenCode', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
 
     const SCOPES = [
       { key: 'work', label: '工作' },
@@ -230,7 +230,45 @@ window.__ModuleLoader__.load({
 
     function Doc(props) {
       const nodes = []
-      String(props.text || '').split(/\r?\n/).forEach((line, index) => {
+      const lines = String(props.text || '').split(/\r?\n/)
+      // 问题与需要的支持用四列表格，这里把连续表行收成一个表格，避免预览成竖线文本。
+      let table = null
+      const flushTable = (key) => {
+        if (!table || table.rows.length === 0) {
+          table = null
+          return
+        }
+        const [head, ...body] = table.rows
+        nodes.push(
+          h(
+            'table',
+            { key: 'table-' + key, style: S.docTable },
+            h('thead', null, h('tr', null, head.map((cell, index) => h('th', { key: index, style: S.docTh }, inline(cell))))),
+            body.length > 0
+              ? h(
+                  'tbody',
+                  null,
+                  body.map((row, rowIndex) => h(
+                    'tr',
+                    { key: rowIndex },
+                    row.map((cell, index) => h('td', { key: index, style: S.docTd }, inline(cell))),
+                  )),
+                )
+              : null,
+          ),
+        )
+        table = null
+      }
+      lines.forEach((line, index) => {
+        const row = /^\s*\|(.+)\|\s*$/.exec(line)
+        if (row) {
+          const cells = row[1].split('|').map((cell) => cell.trim())
+          if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) return
+          if (!table) table = { rows: [] }
+          table.rows.push(cells)
+          return
+        }
+        if (table) flushTable(index)
         if (/^#\s/.test(line)) nodes.push(h('h2', { key: index, style: S.docH1, 'data-md': 'h1' }, inline(line.slice(2))))
         else if (/^##\s/.test(line)) nodes.push(h('h3', { key: index, style: S.docH2, 'data-md': 'h2' }, inline(line.slice(3))))
         else if (/^###\s/.test(line)) nodes.push(h('h4', { key: index, style: S.docH3, 'data-md': 'h3' }, inline(line.slice(4))))
@@ -259,6 +297,7 @@ window.__ModuleLoader__.load({
         } else if (!line.trim()) return
         else nodes.push(h('p', { key: index, style: S.docP }, inline(line)))
       })
+      if (table) flushTable(lines.length)
       return h('div', { style: S.doc, className: 'pw-rep-doc' }, nodes)
     }
 
@@ -1043,7 +1082,7 @@ window.__ModuleLoader__.load({
                 period !== 'daily' && meta?.dailies ? { label: '日报', value: meta.dailies.used.length + ' 天' } : null,
                 stats ? { label: period === 'daily' ? '会话' : '会话累计', value: stats.sessions || 0 } : null,
                 stats?.errors ? { label: '报错', value: stats.errors, tone: 'err' } : null,
-                ...['dsh', 'codex', 'claude', 'alma', 'opencode', 'workbuddy']
+                ...['dsh', 'codex', 'claude', 'alma', 'opencode', 'antigravity', 'workbuddy']
                   .filter(name => counts?.[name])
                   .map(name => ({ label: SOURCE_LABEL[name], value: counts[name] })),
                 meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
@@ -1176,7 +1215,7 @@ window.__ModuleLoader__.load({
               h('summary', { style: S.settingsSummary }, '来源与存储设置'),
               h(Section, {
                 title: '会话来源',
-                desc: '添加本机会话目录、Alma / OpenCode 数据库或 Git 同步库',
+                desc: '添加本机会话目录、Alma / OpenCode / Antigravity 数据库或 Git 同步库',
                 body: h(
                   'div',
                   null,
@@ -1193,7 +1232,7 @@ window.__ModuleLoader__.load({
                   }),
                   h(AddRow, {
                     value: newSource,
-                    placeholder: '填写会话目录、Alma / OpenCode 数据库或同步库路径',
+                    placeholder: '填写会话目录、Alma / OpenCode / Antigravity 数据库或同步库路径',
                     busy: blocked,
                     onChange: setNewSource,
                     onAdd: addSource,
@@ -1292,6 +1331,9 @@ window.__ModuleLoader__.load({
       bullet: { color: C.dim, flex: '0 0 14px', textAlign: 'center', lineHeight: '23px' },
       bulletNumber: { color: C.dim, flex: '0 0 24px', textAlign: 'right', lineHeight: '23px', fontVariantNumeric: 'tabular-nums' },
       docBulletText: { flex: 1, minWidth: 0 },
+      docTable: { width: '100%', borderCollapse: 'collapse', margin: '2px 0 14px', fontSize: 13, lineHeight: 1.65 },
+      docTh: { textAlign: 'left', fontWeight: 600, padding: '7px 10px', borderBottom: '1px solid ' + C.borderStrong, background: C.layer1, verticalAlign: 'top' },
+      docTd: { padding: '7px 10px', borderBottom: '1px solid ' + C.border, verticalAlign: 'top' },
       code: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, background: C.layer1, borderRadius: 4, padding: '1px 4px', wordBreak: 'break-all' },
     }
 

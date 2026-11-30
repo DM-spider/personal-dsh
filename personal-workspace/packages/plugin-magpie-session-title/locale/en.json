@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Magpie session titles",
+    "description": "Generates a title with a two-character Chinese label and a short phrase once, from the first user message with text. Later messages keep the title, and you can rename it at any time. Failed generation keeps the DSH fallback title. Disable the bundle to restore the default title generator."
+  }
+}

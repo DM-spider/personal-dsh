@@ -8,7 +8,7 @@ const source = await readFile(new URL('../../packages/plugin-daily-report/index.
 const promptStart = source.indexOf('function reportHeadings(')
 const promptEnd = source.indexOf('async function callModel(', promptStart)
 const prompts = source.slice(promptStart, promptEnd)
-const names = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'buildSpanInput', 'aggregateDailies', 'headerOf', 'renderDaily', 'baseName', 'composeDaily', 'composeSpan']
+const names = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'formatWeeklyWork', 'weeklySectionKind', 'stripListMarker', 'parseWeeklyProject', 'parseWeeklyProjects', 'weeklyProjectText', 'splitPlanLabel', 'parseWeeklyPlans', 'weeklyPlanText', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'buildSpanInput', 'aggregateDailies', 'cnDateText', 'weeklyPeriodText', 'clockStamp', 'headerOf', 'renderDaily', 'baseName', 'composeDaily', 'composeSpan']
 const definitions = names.map(name => {
   const start = source.indexOf((['composeDaily', 'composeSpan'].includes(name) ? 'async ' : '') + `function ${name}(`)
   const end = source.indexOf('\n}', start) + 2
@@ -16,7 +16,7 @@ const definitions = names.map(name => {
   return source.slice(start, end)
 }).join('\n')
 const expected = {
-  work: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
+  work: { daily: [], weekly: ['一、本周工作与进展', '二、下周计划'], monthly: ['本月工作', '下月计划'] },
   study: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
 }
 const range = { start: 1, end: 2 }
@@ -56,7 +56,7 @@ test('six composition routes use project daily records and two-section span repo
     const result = await env.compose(scope, period)
     assert.equal(result.meta.model.fallback, false, scope + ':' + period)
     assert.deepEqual([...result.text.matchAll(/^## (.+)$/gm)].map(match => match[1]), period === 'daily' ? [] : [first, second])
-    assert.match(result.text, /### 个人工作台：报告规则调整/)
+    assert.match(result.text, /### (?:1\. )?个人工作台：报告规则调整/)
     assert.doesNotMatch(result.text, /额外检查|^>/m)
     assert.equal(env.calls.length, 1)
     if (period !== 'daily') assert.doesNotMatch(env.calls[0].input, /旧卡点|旧建议/)
@@ -83,7 +83,8 @@ test('model failures keep the appropriate daily or span structure without revivi
     assert.match(result.text, /### 个人工作台：/)
     assert.doesNotMatch(result.text, /旧卡点|旧建议|再花时间测一遍|进行中 \/ 未见收尾|^>/m)
     if (period !== 'daily') {
-      assert.equal([...result.text.matchAll(/^### 个人工作台：/gm)].length, 1, 'same project merges across days')
+      const projectHeadings = /^### 个人工作台：/gm
+      assert.equal([...result.text.matchAll(projectHeadings)].length, 1, 'same project merges across days')
       assert.match(result.text, /暂无明确计划/)
     }
   }
@@ -106,7 +107,8 @@ test('span composition still refuses to invent a report when no daily source exi
 test('summaries report missing daily records without a model or source footer', async () => {
   const env = fixture({ fail: true, missing: ['2026-11-03'] })
   const result = await env.compose('work', 'weekly')
-  assert.match(result.text, /^> 数据可能不完整：缺 11-03 日的日报$/m)
+  assert.doesNotMatch(result.text, /^> |数据可能不完整|缺 11-03/)
   assert.doesNotMatch(result.text, /依据|由 .* 汇总|模型不可用/)
   assert.equal(result.meta.dailies.used.length, 1)
+  assert.deepEqual(result.meta.dailies.missing, ['2026-11-03'])
 })

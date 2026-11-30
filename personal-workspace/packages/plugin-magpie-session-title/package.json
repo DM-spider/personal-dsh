@@ -1,0 +1,24 @@
+{
+  "name": "@local/plugin-magpie-session-title",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "description": "Magpie titles for new DeepSeek Harness sessions",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "title-rules.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

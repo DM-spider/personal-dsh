@@ -328,7 +328,8 @@ export function registerInteractionReview(rt, dependencies) {
       if (!digest.sessions && diagnostics.length) throw new Error('会话来源读取失败，请检查报告面板的会话来源')
       const output = digest.sessions ? await dependencies.model(SYSTEM, digest.text) : null
       if (output?.finish?.kind === 'max-tokens') throw new Error('复盘输出被截断，请缩小复盘范围后重试，原有结果已保留')
-      const generatedAt = new Date()
+      // 与 Date.now 保持同一时钟，避免复盘范围起点和生成时间来自两个时间源。
+      const generatedAt = new Date(Date.now())
       const name = cardName(period, range, generatedAt)
       const textFile = name + '.md'
       const metaFile = name + '.json'

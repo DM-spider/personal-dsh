@@ -15,7 +15,7 @@ test('report route reads an OpenCode database source end to end', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-report-opencode-'))
   try {
     const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
-    for (const file of ['index.js', 'interaction-review.js', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'sync-source.js', 'sync-git.js']) {
+    for (const file of ['index.js', 'interaction-review.js', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'antigravity-source.js', 'sync-source.js', 'sync-git.js']) {
       await copyFile(join(source, file), join(dir, file))
     }
     await writeFile(join(dir, 'package.json'), '{"type":"module"}')

@@ -1,0 +1,7 @@
+- id: session-title-llm
+  disabled: true
+
+- insert:
+    - id: magpie-session-title
+      name: '@local/plugin-magpie-session-title'
+      config: {}

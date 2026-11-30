@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 // 提取生产文本处理函数，不启动插件或读取个人数据。
 const source = await readFile(new URL('../../packages/plugin-daily-report/index.js', import.meta.url), 'utf8')
-const helpers = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'annotationInput', 'reportHeadings', 'formatDailyProjects', 'formatReportBody']
+const helpers = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'annotationInput', 'reportHeadings', 'formatDailyProjects', 'formatReportBody', 'formatWeeklyWork', 'weeklySectionKind', 'stripListMarker', 'parseWeeklyProject', 'parseWeeklyProjects', 'weeklyProjectText', 'splitPlanLabel', 'parseWeeklyPlans', 'weeklyPlanText']
 const definitions = helpers.map((name) => {
   const start = source.indexOf(`function ${name}(`)
   const end = source.indexOf('\n}', start) + 2
@@ -57,23 +57,93 @@ test('short reports preserve Markdown and unstructured legacy reports remain bou
   assert.ok(summarize('旧稿'.repeat(500), 500).length <= 501)
 })
 
-test('weekly and monthly outputs retain two chapters with project summaries and details', () => {
+test('weekly and monthly outputs retain required chapters with project summaries and details', () => {
   const expected = {
-    work: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
+    work: { daily: [], weekly: ['一、本周工作与进展', '二、下周计划'], monthly: ['本月工作', '下月计划'] },
     study: { daily: [], weekly: ['本周工作', '下周计划'], monthly: ['本月工作', '下月计划'] },
   }
-  for (const [scope, periods] of Object.entries(expected)) for (const [period, [first, second]] of Object.entries(periods)) {
+  const legacy = {
+    work: { daily: '', weekly: '本周工作', monthly: '本月工作' },
+    study: { daily: '', weekly: '本周工作', monthly: '本月工作' },
+  }
+  for (const [scope, periods] of Object.entries(expected)) for (const [period, headings] of Object.entries(periods)) {
     if (period === 'daily') continue
+    const first = legacy[scope][period]
+    const second = period === 'weekly' ? '下周计划' : '下月计划'
     const body = format(`## ${first}\n### 工作台：完成交互改造\n1. 批注：支持就地记录。\n## 建议\n- 再测试一遍。\n## ${second}\n### 工作台：交付说明\n1. 说明：形成使用文档。\n## 还没弄懂\n- 无法确认运行效果。`, scope, period)
-    assert.deepEqual([...body.matchAll(/^## (.+)$/gm)].map(match => match[1]), [first, second])
-    assert.match(body, /### 工作台：完成交互改造\n\n1\. 批注：支持就地记录/)
+    assert.deepEqual([...body.matchAll(/^## (.+)$/gm)].map(match => match[1]), headings)
+    if (scope === 'work' && period === 'weekly') {
+      assert.match(body, /### 工作台：完成交互改造\n\n1\. 批注：支持就地记录/)
+      assert.match(body, /## 二、下周计划\n\n### 工作台\n\n1\. 说明：形成使用文档。/)
+    } else {
+      assert.match(body, /### 工作台：完成交互改造\n\n1\. 批注：支持就地记录/)
+    }
     assert.doesNotMatch(body, /再测试一遍|无法确认运行效果/)
   }
 })
 
+test('personal weekly template keeps unnumbered projects with direct numbered details', () => {
+  const body = format([
+    '## 一、本周工作与进展',
+    '### 1. 水量溯源：完成沟通提纲修订',
+    '- **本周进展：**',
+    '  1. 按沟通结果修订提纲第1部分。',
+    '  2. 建立任务WST-4并归入探索阶段。',
+    '- **成果或产出：** 修订后的沟通提纲文档。',
+    '- **当前状态：** 进行中',
+    '### 8. 漏损智能体：整理汇报材料',
+    '- **本周进展**：形成按顺序阅读的材料索引。',
+    '## 三、下周计划',
+    '### 水量溯源：待需求确定',
+    '1. 待需求确定后明确分工。',
+  ].join('\n'), 'work', 'weekly')
+  assert.match(body, /^## 一、本周工作与进展\n\n### 水量溯源：完成沟通提纲修订\n\n1\. 按沟通结果修订提纲第1部分。\n2\. 建立任务WST-4/)
+  assert.match(body, /### 漏损智能体：整理汇报材料\n\n1\. 形成按顺序阅读的材料索引。/)
+  assert.match(body, /## 二、下周计划\n\n### 水量溯源\n\n1\. 待需求确定后明确分工。$/)
+  assert.doesNotMatch(body, /### \d+\.|本周进展|成果或产出|当前状态|问题与需要的支持|个人研究或学习/)
+})
+
+test('personal weekly template drops legacy optional chapters and status fields', () => {
+  const body = format([
+    '## 本周工作与进展',
+    '### 项目甲：完成方案',
+    '- **本周进展：** 形成说明。',
+    '- **当前状态：** 部分完成，等待复测。',
+    '### 项目乙：推进接入',
+    '- **本周进展：** 完成授权联调。',
+    '- **当前状态：** 一切顺利。',
+    '## 问题与需要的支持',
+    '| 问题或待决策事项 | 当前影响 | 需要谁做什么 | 期望时间 |',
+    '|---|---|---|---|',
+    '| 统计口径未定 | 复核受阻 | 业务负责人确认 | 待确认 |',
+    '## 下周计划',
+    '暂无明确计划。',
+    '## 个人研究或学习',
+    '阅读了检索增强资料并完成练习。',
+  ].join('\n'), 'work', 'weekly')
+  assert.match(body, /### 项目甲：完成方案\n\n1\. 形成说明。/)
+  assert.match(body, /### 项目乙：推进接入\n\n1\. 完成授权联调。/)
+  assert.match(body, /## 二、下周计划\n\n暂无明确计划。$/)
+  assert.doesNotMatch(body, /本周进展|当前状态|部分完成|一切顺利|问题与需要的支持|统计口径|个人研究或学习|阅读了/)
+})
+
+test('personal weekly plans group by project and strip heading summaries', () => {
+  const body = format([
+    '## 本周工作与进展',
+    '### 项目甲：完成方案',
+    '1. 形成说明。',
+    '## 下周计划',
+    '### 项目甲：继续复核',
+    '1. 说明：继续复核。',
+    '### 项目乙',
+    '1. 准备下一轮样本。',
+  ].join('\n'), 'work', 'weekly')
+  assert.match(body, /## 二、下周计划\n\n### 项目甲\n\n1\. 说明：继续复核。\n\n### 项目乙\n\n1\. 准备下一轮样本。$/)
+})
+
 test('missing plans remain unspecified and a missing main section rejects malformed generation', () => {
   const body = format('## 本周工作\n### 项目甲：完成方案\n1. 方案：形成说明。\n## 问题与建议\n- 下周再验一次。', 'work', 'weekly')
-  assert.match(body, /## 下周计划\n\n暂无明确计划。$/)
+  assert.match(body, /## 二、下周计划\n\n暂无明确计划。$/)
   assert.doesNotMatch(body, /再验一次/)
   assert.throws(() => format('## 建议\n- 下周重跑。', 'study', 'weekly'), /report-outline-missing-content/)
 })

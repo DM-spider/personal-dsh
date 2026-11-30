@@ -91,7 +91,8 @@ async function main() {
       if (patchIds.has(id)) record(name + ' · 行 id 唯一', false, 'id ' + id + ' 与 ' + patchIds.get(id) + ' 冲突')
       else patchIds.set(id, name)
     }
-    for (const file of new Set(['index.js', 'client.js', ...await sourceFiles(dir)])) {
+    const entrypoints = pkg.dsh?.client ? ['index.js', 'client.js'] : ['index.js']
+    for (const file of new Set([...entrypoints, ...await sourceFiles(dir)])) {
       const path = join(dir, file)
       if (!existsSync(path)) {
         record(name + ' · ' + file, false, '缺失')
