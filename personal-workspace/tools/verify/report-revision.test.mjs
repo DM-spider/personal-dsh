@@ -235,6 +235,7 @@ test('schedule checks the current numbered report rather than an older protected
     stateFile: () => join(first.dir, 'schedule-test.json'),
     reportDir: f.api.reportDir, listDrafts: f.api.listDrafts, currentDraft: f.api.currentDraft,
     runDueTasks: async (_schedules, _state, _now, actions) => { skipped = await actions.hasReport(f.target) },
+    runProjectTasks: async () => {},
   })
   await tick({})
   assert.equal(skipped, false, 'untouched current numbered report can refresh')

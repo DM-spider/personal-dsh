@@ -3,9 +3,10 @@
  *
  * 一份扫描，三种周期：
  *   日报 —— 逐轮明细，支持独立 cron 定时生成；
- *   周报 / 月报 —— 汇总日报，支持独立 cron 定时生成。
+ *   周报 / 月报 —— 汇总日报，支持独立 cron 定时生成；
+ *   项目周报 —— 从工作日报中取单个项目，单独成稿并单独定时。
  *
- * 来源：dsh 会话（宿主日志）、Codex、Claude Code、Alma、OpenCode、Antigravity，来源目录可在面板里增删。
+ * 来源：dsh 会话（宿主日志）与各 Agent 的会话目录、数据库文件，来源可在面板里增删。
  * 输出：一个或多个目录，第一份为主库，其余各写一份同样的报告。
  *
  * 三条硬规矩（沿用 V1 方案）：
@@ -24,15 +25,15 @@ import { collectAntigravityRange, resolveAntigravityDatabase } from './antigravi
 import { collectOpenCodeRange, resolveOpenCodeDatabase } from './opencode-source.js'
 import { collectClaudeRange } from './claude-source.js'
 import { collectCodexRange } from './codex-source.js'
-import { containsPath, localProjectResolver, matchProject, migrateProjects, normalizeProjectRoots, normalizeProjects, projectNameKey } from './project-scope.js'
-import { DEFAULT_CRONS, parseCron, nextCronAt, normalizeSchedules, runDueTasks } from './report-schedule.js'
+import { containsPath, localProjectResolver, matchProject, migrateProjects, normalizeProjectRoots, normalizeProjects } from './project-scope.js'
+import { DEFAULT_CRONS, cronMatches, parseCron, nextCronAt, normalizeSchedules, runDueTasks, scheduledKey } from './report-schedule.js'
 import { archiveRootOf, collectArchiveRange, collectWorkBuddyRange, mergeSessionEntries } from './sync-source.js'
 import { refreshArchive } from './sync-git.js'
 import { registerInteractionReview } from './interaction-review.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.9.9'
+const VERSION = '0.11.0'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 
@@ -48,6 +49,7 @@ const MAX_TURNS_PER_SESSION = 400
 const MAX_SESSIONS = 200
 const MAX_ROOTS = 8
 const MAX_SOURCES = 12
+const MAX_PROJECTS = 20
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 
 const PERIODS = ['daily', 'weekly', 'monthly']
@@ -295,7 +297,7 @@ function defaultSources() {
 async function detectKind(path) {
   const info = await stat(path).catch(() => null)
   if (!info) return 'unknown'
-  // Alma / OpenCode / Antigravity 的会话都是 SQLite 库：可以选库文件，也可以选数据目录。
+  // 数据库类来源的会话都存 SQLite：可以选库文件，也可以选数据目录。
   if (info.isFile()) {
     if (/chat_threads\.db$/i.test(path)) return 'alma'
     if (/opencode\.db$/i.test(path)) return 'opencode'
@@ -376,14 +378,130 @@ function normalizeOutputs(list, fallback) {
   return outputs
 }
 
+/* ----------------------------- 项目周报配置 ----------------------------- */
+
+function projectNameOf(path) {
+  return baseName(String(path || '').replace(/[\\/]+$/, '')).normalize('NFC').trim()
+}
+
+function projectKeyOfName(name) {
+  return String(name || '').normalize('NFC').trim().toLowerCase()
+}
+
+function projectPathKey(path) {
+  return String(path || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** 项目名同时用于日报提取和目录名，去掉文件系统不允许的字符。 */
+function projectSegment(name) {
+  const value = String(name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').trim()
+  return value.slice(0, 80) || 'project'
+}
+
+/** 项目由用户手填的文件夹锚定；文件夹名对应工作日报里的项目标题。 */
+function normalizeProjectReports(list, strict = false) {
+  if (!Array.isArray(list)) return []
+  const paths = new Map()
+  const sources = new Set()
+  const names = new Set()
+  const segments = new Set()
+  const result = []
+  let overflow = false
+  for (const item of list) {
+    const row = typeof item === 'string' ? { path: item } : item || {}
+    const value = String(row.path || '').trim()
+    if (!value || !isAbsolute(value)) {
+      if (strict) throw new Error('请填写项目文件夹的绝对路径。')
+      continue
+    }
+    const path = resolve(value)
+    const pathKey = projectPathKey(path)
+    if (paths.has(pathKey)) {
+      if (strict) throw new Error('这个项目目录已添加。')
+      continue
+    }
+    const sourceName = projectNameOf(path)
+    if (!sourceName) {
+      if (strict) throw new Error('无法从目录路径识别项目名。')
+      continue
+    }
+    const sourceKey = projectKeyOfName(sourceName)
+    if (sources.has(sourceKey)) {
+      if (strict) throw new Error('已有同名项目文件夹「' + sourceName + '」，请只保留其中一个。')
+      continue
+    }
+    const mapped = String(row.name === undefined || row.name === null ? '' : row.name).normalize('NFC').replace(/[\x00-\x1f]/g, '').trim()
+    if (mapped.length > 80) {
+      if (strict) throw new Error('项目名称不能超过 80 个字符。')
+      continue
+    }
+    const name = mapped || sourceName
+    const nameKey = projectKeyOfName(name)
+    if (names.has(nameKey)) {
+      if (strict) throw new Error('项目名称重复「' + name + '」，请为每个项目填写不同名称。')
+      continue
+    }
+    const segment = projectSegment(name)
+    if (segments.has(segment)) {
+      if (strict) throw new Error('项目名称转换成保存目录后重复「' + segment + '」，请换一个名称。')
+      continue
+    }
+    if (result.length >= MAX_PROJECTS) {
+      overflow = true
+      continue
+    }
+    paths.set(pathKey, path)
+    sources.add(sourceKey)
+    names.add(nameKey)
+    segments.add(segment)
+    result.push({ path, name, sourceName })
+  }
+  if (strict && overflow) throw new Error('最多可添加 ' + MAX_PROJECTS + ' 个项目。')
+  return result
+}
+
+/** 项目对象：name 是周报使用的正式名称，sourceName 是工作日报里的文件夹名。 */
+function projectOf(item) {
+  const path = typeof item === 'string' ? item : item && item.path
+  const sourceName = (item && typeof item === 'object' && item.sourceName) || projectNameOf(path)
+  const mapped = item && typeof item === 'object' && item.name !== undefined && item.name !== null
+    ? String(item.name).normalize('NFC').trim()
+    : ''
+  return { path, sourceName, name: mapped || sourceName }
+}
+
+function normalizeProjectSchedules(raw) {
+  const result = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result
+  for (const [key, task] of Object.entries(raw)) {
+    if (!key || !task || typeof task !== 'object') continue
+    const cron = parseCron(task.cron) || parseCron(DEFAULT_CRONS.weekly)
+    result[key] = { enabled: Boolean(task.enabled), cron: cron.text }
+  }
+  return result
+}
+
+function projectScheduleOf(cfg, project) {
+  return cfg.projectSchedules?.[projectKeyOfName(project.sourceName)] || { enabled: false, cron: DEFAULT_CRONS.weekly }
+}
+
+function resolveProjectTarget(cfg, value) {
+  const key = projectPathKey(value)
+  if (!key) return null
+  const item = cfg.projectReports.find(row => projectPathKey(row.path) === key)
+  return item ? projectOf(item) : null
+}
+
 function defaultConfig(rt) {
   return {
-    version: 9,
+    version: 10,
     sources: defaultSources(),
     outputs: [resolve(rt.root)],
     reportAuthor: '',
     projects: [],
     projectRoots: {},
+    projectReports: [],
+    projectSchedules: {},
     schedule: { enabled: false, cron: DEFAULT_CRONS.daily },
     schedules: normalizeSchedules(),
     migrated: false,
@@ -419,6 +537,8 @@ async function loadConfig(rt) {
     maxSessions: rt.maxSessions,
     projects: Number(raw.version) >= 8 ? normalizeProjects(raw.projects || []) : migrateProjects(raw),
     projectRoots,
+    projectReports: normalizeProjectReports(raw.projectReports),
+    projectSchedules: normalizeProjectSchedules(raw.projectSchedules),
     schedules,
     schedule: schedules.work.daily,
     migrated: Boolean(raw.migrated),
@@ -453,6 +573,8 @@ async function writeConfig(rt, patch) {
     outputs: cfg.outputs,
     projects: cfg.projects,
     projectRoots: cfg.projectRoots,
+    projectReports: cfg.projectReports,
+    projectSchedules: cfg.projectSchedules,
     schedule: cfg.schedule,
     schedules: cfg.schedules,
     migrated: cfg.migrated,
@@ -473,7 +595,7 @@ async function writeConfig(rt, patch) {
           if (!info || (!info.isDirectory() && !info.isFile())) throw new Error('会话目录不存在或无法访问。')
           if (prepared.length >= MAX_SOURCES) throw new Error('最多可添加 ' + MAX_SOURCES + ' 个会话来源。')
           row.kind = await detectKind(row.path)
-          if (row.kind === 'unknown') throw new Error('未识别到会话记录，请选择 Agent 会话目录、Alma / OpenCode / Antigravity 数据库或已下载的 Git 会话库。')
+          if (row.kind === 'unknown') throw new Error('未识别到会话记录，请选择 Agent 会话目录、数据库文件或已下载的 Git 会话库。')
         }
       }
       prepared.push(row)
@@ -481,6 +603,16 @@ async function writeConfig(rt, patch) {
     next.sources = normalizeSources(prepared)
   }
   if (patch && Array.isArray(patch.outputs)) next.outputs = normalizeOutputs(patch.outputs, rt.root)
+  if (patch && Array.isArray(patch.projectReports)) {
+    const prepared = normalizeProjectReports(patch.projectReports, true)
+    for (const item of prepared) {
+      if (cfg.projectReports.some(row => projectPathKey(row.path) === projectPathKey(item.path))) continue
+      const info = await stat(item.path).catch(() => null)
+      if (!info?.isDirectory()) throw new Error('项目文件夹不存在或无法访问：' + item.path)
+    }
+    next.projectReports = prepared
+  }
+  if (patch && Object.hasOwn(patch, 'projectReports') && !Array.isArray(patch.projectReports)) throw new Error('项目列表格式不正确。')
   if (patch && Object.hasOwn(patch, 'projectRoots')) {
     const rootsByScope = normalizeProjectRoots(patch.projectRoots)
     const paths = new Set(Object.entries(rootsByScope).flatMap(([scope, roots]) =>
@@ -517,16 +649,32 @@ async function writeConfig(rt, patch) {
   if (patch && patch.schedule && typeof patch.schedule === 'object') {
     const scope = patch.schedule.scope === undefined ? 'work' : patch.schedule.scope
     const period = patch.schedule.period === undefined ? 'daily' : patch.schedule.period
-    if (!['work', 'study'].includes(scope) || !PERIODS.includes(period)) return { ok: false, error: 'bad-schedule' }
-    const current = cfg.schedules[scope][period]
-    const cron = parseCron(patch.schedule.cron === undefined ? current.cron : patch.schedule.cron)
-    if (!cron) return { ok: false, error: 'bad-cron', message: '请输入有效的五段式 cron 表达式' }
-    next.schedules = {
-      ...cfg.schedules,
-      [scope]: { ...cfg.schedules[scope], [period]: { enabled: patch.schedule.enabled === undefined ? current.enabled : Boolean(patch.schedule.enabled), cron: cron.text } },
+    if (scope === 'project') {
+      if (period !== 'weekly') return { ok: false, error: 'bad-schedule' }
+      const project = resolveProjectTarget(cfg, patch.schedule.project)
+      if (!project) return { ok: false, error: 'no-project', message: '请先选择要定时的项目。' }
+      const current = projectScheduleOf(cfg, project)
+      const cron = parseCron(patch.schedule.cron === undefined ? current.cron : patch.schedule.cron)
+      if (!cron) return { ok: false, error: 'bad-cron', message: '请输入有效的五段式 cron 表达式' }
+      next.projectSchedules = {
+        ...cfg.projectSchedules,
+        [projectKeyOfName(project.sourceName)]: {
+          enabled: patch.schedule.enabled === undefined ? current.enabled : Boolean(patch.schedule.enabled),
+          cron: cron.text,
+        },
+      }
+    } else {
+      if (!['work', 'study'].includes(scope) || !PERIODS.includes(period)) return { ok: false, error: 'bad-schedule' }
+      const current = cfg.schedules[scope][period]
+      const cron = parseCron(patch.schedule.cron === undefined ? current.cron : patch.schedule.cron)
+      if (!cron) return { ok: false, error: 'bad-cron', message: '请输入有效的五段式 cron 表达式' }
+      next.schedules = {
+        ...cfg.schedules,
+        [scope]: { ...cfg.schedules[scope], [period]: { enabled: patch.schedule.enabled === undefined ? current.enabled : Boolean(patch.schedule.enabled), cron: cron.text } },
+      }
     }
   }
-  next.version = 9
+  next.version = 10
   delete next.archiveSources
   delete next.categories
   delete next.projectAliases
@@ -773,7 +921,7 @@ async function collectSessions(ctx, cfg, range, scope, { allProjects = false } =
   }
   const names = new Map()
   const assignDetected = (entry, name) => {
-    const key = projectNameKey(name)
+    const key = projectKeyOfName(name)
     if (!names.has(key)) names.set(key, name)
     return assign(entry, names.get(key), 'folder:' + key)
   }
@@ -809,7 +957,7 @@ async function collectSessions(ctx, cfg, range, scope, { allProjects = false } =
       const entry = sessionEntry(session, buildDshTurns(session.events, range))
       if (!entry.turns.length) continue
       const localName = resolveLocal(session.cwd)
-      const name = localName && projectNameKey(localName) === projectNameKey(session.archiveProject) ? localName : session.archiveProject
+      const name = localName && projectKeyOfName(localName) === projectKeyOfName(session.archiveProject) ? localName : session.archiveProject
       assignDetected(entry, name)
       sessions.push(entry)
     }
@@ -1027,7 +1175,9 @@ function baseName(path) {
 
 /* ------------------------------- 读写报告 ------------------------------- */
 
-function reportDir(root, scope, period, key) {
+/** 项目周报单独放在 projects/<项目文件夹名>/weekly/ 下，不混入工作空间。 */
+function reportDir(root, scope, period, key, project = null) {
+  if (project) return join(root, 'projects', projectSegment(project.name), 'weekly', key)
   return join(root, scope, period, key)
 }
 
@@ -1044,7 +1194,7 @@ async function listDrafts(dir) {
   return drafts
 }
 
-function reportDraftName(cfg, period, key) {
+function reportDraftName(cfg, period, key, project = null) {
   if (period === 'daily') return key + '_日报.md'
   if (period === 'monthly') return key + '_月报.md'
   if (period !== 'weekly') return 'draft.md'
@@ -1052,6 +1202,7 @@ function reportDraftName(cfg, period, key) {
   const start = dayOf(range.start)
   const end = dayOf(range.end - 1)
   const author = String(cfg.reportAuthor || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 80)
+  if (project) return start + '_' + end + '_项目周报_' + projectSegment(project.name) + (author ? '_' + author : '') + '.md'
   return start + '_' + end + '_周报' + (author ? '_' + author : '') + '.md'
 }
 
@@ -1090,8 +1241,8 @@ function withReportWrite(action) {
   return result
 }
 
-function writeReport(cfg, scope, period, key, text, meta) {
-  return withReportWrite(() => writeReportUnlocked(cfg, scope, period, key, text, meta))
+function writeReport(cfg, scope, period, key, text, meta, project = null) {
+  return withReportWrite(() => writeReportUnlocked(cfg, scope, period, key, text, meta, project))
 }
 
 async function writeCurrentReport(dir, text, meta, pointer) {
@@ -1107,13 +1258,13 @@ function inheritedReportMeta(meta) {
   return payload
 }
 
-async function writeReportUnlocked(cfg, scope, period, key, text, meta) {
+async function writeReportUnlocked(cfg, scope, period, key, text, meta, project = null) {
   let primaryName = null
   const reportId = randomBytes(12).toString('hex')
   const metadata = { ...meta, draftSha256: sha256(text) }
   for (const root of cfg.outputs) {
-    const dir = reportDir(root, scope, period, key)
-    const name = await pickDraftName(dir, reportDraftName(cfg, period, key))
+    const dir = reportDir(root, scope, period, key, project)
+    const name = await pickDraftName(dir, reportDraftName(cfg, period, key, project))
     await writeCurrentReport(dir, text, metadata, { current: name, reportId, kind: 'draft' })
     if (!primaryName) primaryName = name
   }
@@ -1121,9 +1272,9 @@ async function writeReportUnlocked(cfg, scope, period, key, text, meta) {
 }
 
 /** 当前展示的稿子：指定文件优先，其次 current.json，最后按修改时间取最新。 */
-async function currentDraft(cfg, scope, period, key, file) {
+async function currentDraft(cfg, scope, period, key, file, project = null) {
   const primary = cfg.outputs[0] || null
-  const dir = primary ? reportDir(primary, scope, period, key) : null
+  const dir = primary ? reportDir(primary, scope, period, key, project) : null
   if (!dir) return { dir: null, drafts: [], name: null, text: null, sha: null }
   const drafts = await listDrafts(dir)
   if (drafts.length === 0) return { dir, drafts, name: null, text: null, sha: null }
@@ -1139,9 +1290,9 @@ async function currentDraft(cfg, scope, period, key, file) {
 
 /* ------------------------------- 批注 ------------------------------- */
 
-function annotationFile(cfg, scope, period, key) {
+function annotationFile(cfg, scope, period, key, project = null) {
   const primary = cfg.outputs[0] || null
-  return primary ? join(reportDir(primary, scope, period, key), 'annotations.json') : null
+  return primary ? join(reportDir(primary, scope, period, key, project), 'annotations.json') : null
 }
 
 function emptyAnnotations(scope, period, key) {
@@ -1214,9 +1365,9 @@ async function writeModificationNotes(file, doc) {
   await rename(target + '.tmp', target)
 }
 
-async function readAnnotations(cfg, scope, period, key, draft = null) {
-  const file = annotationFile(cfg, scope, period, key)
-  draft ||= await currentDraft(cfg, scope, period, key)
+async function readAnnotations(cfg, scope, period, key, draft = null, project = null) {
+  const file = annotationFile(cfg, scope, period, key, project)
+  draft ||= await currentDraft(cfg, scope, period, key, null, project)
   const doc = file ? await loadAnnotationFile(file) : null
   // 同一报告手改或批注修订后仍保留批注；独立生成用新的标识隔离。
   const items = (doc ? doc.items : []).filter((item) => annotationBelongsTo(item, draft))
@@ -1246,10 +1397,17 @@ function annotationPayload(body, kind) {
 
 /** 三个批注写接口共用的目标解析：空间、周期、期间和文件位置。 */
 function annotationTarget(cfg, body) {
+  if (body.scope === 'project') {
+    const project = resolveProjectTarget(cfg, body.project)
+    if (!project) return { error: 'no-project' }
+    const period = 'weekly'
+    const key = pickKey(period, body.key)
+    return { scope: 'project', period, key, project, file: annotationFile(cfg, 'project', period, key, project) }
+  }
   const period = pickPeriod(body.period)
   const scope = pickScope(body.scope)
   const key = pickKey(period, body.key)
-  return { scope, period, key, file: annotationFile(cfg, scope, period, key) }
+  return { scope, period, key, project: null, file: annotationFile(cfg, scope, period, key) }
 }
 
 function createAnnotation(cfg, body) {
@@ -1258,10 +1416,11 @@ function createAnnotation(cfg, body) {
 
 async function createAnnotationUnlocked(cfg, body) {
   const target = annotationTarget(cfg, body)
+  if (target.error) return { ok: false, error: target.error, message: '请先选择有效的项目。' }
   const kind = body.kind === 'overall' ? 'overall' : 'inline'
   const payload = annotationPayload(body, kind)
   if (payload.ok === false) return payload
-  const draft = await currentDraft(cfg, target.scope, target.period, target.key)
+  const draft = await currentDraft(cfg, target.scope, target.period, target.key, null, target.project)
   if (!draft.name) return { ok: false, error: 'no-report', message: '这一期还没有报告，先生成再批注。' }
   if ((body.sha && body.sha !== draft.sha) || (body.reportId && body.reportId !== draft.reportId)) return { ok: false, error: 'report-changed', message: '报告已变化，请刷新后重新选择批注内容。' }
   const meta = draft.meta
@@ -1294,6 +1453,7 @@ async function createAnnotationUnlocked(cfg, body) {
 
 async function editAnnotation(cfg, body) {
   const target = annotationTarget(cfg, body)
+  if (target.error) return { ok: false, error: target.error, message: '请先选择有效的项目。' }
   const id = String(body.id || '')
   if (!target.file) return { ok: false, error: 'no-report' }
   const outcome = await updateAnnotationFile(target.file, target.scope, target.period, target.key, (doc) => {
@@ -1318,6 +1478,7 @@ async function editAnnotation(cfg, body) {
 
 async function removeAnnotation(cfg, body) {
   const target = annotationTarget(cfg, body)
+  if (target.error) return { ok: false, error: target.error, message: '请先选择有效的项目。' }
   const id = String(body.id || '')
   if (!target.file) return { ok: false, error: 'no-report' }
   const outcome = await updateAnnotationFile(target.file, target.scope, target.period, target.key, (doc) => {
@@ -1335,8 +1496,10 @@ async function removeAnnotation(cfg, body) {
 
 /** 只修订当前报告的待处理批注，不重新生成、不更改长期规则。 */
 async function reviseReport(rt, cfg, body) {
-  const { scope, period, key, file } = annotationTarget(cfg, body)
-  const draft = await currentDraft(cfg, scope, period, key)
+  const target = annotationTarget(cfg, body)
+  if (target.error) return { ok: false, error: target.error, message: '请先选择有效的项目。' }
+  const { scope, period, key, file, project } = target
+  const draft = await currentDraft(cfg, scope, period, key, null, project)
   if (!draft.name) return { ok: false, error: 'no-report', message: '请先生成报告。' }
   if (body.sha !== draft.sha || (body.reportId && body.reportId !== draft.reportId)) return { ok: false, error: 'report-changed', message: '报告已变化，请刷新后重试。' }
   const doc = await loadAnnotationFile(file)
@@ -1353,7 +1516,7 @@ async function reviseReport(rt, cfg, body) {
     return { ok: false, error: 'revision-failed', message: '批注修改失败，原文和待处理批注已保留，请重试。' }
   }
   return withReportWrite(() => updateAnnotationFile(file, scope, period, key, async current => {
-    const latest = await currentDraft(cfg, scope, period, key)
+    const latest = await currentDraft(cfg, scope, period, key, null, project)
     if (latest.sha !== draft.sha || latest.reportId !== draft.reportId || latest.name !== draft.name) {
       return { ok: false, save: false, error: 'report-changed', message: '报告已变化，本次修改未保存，请刷新重试。' }
     }
@@ -1371,7 +1534,7 @@ async function reviseReport(rt, cfg, body) {
     }
     try {
       for (const root of cfg.outputs) {
-        const target = reportDir(root, scope, period, key)
+        const target = reportDir(root, scope, period, key, project)
         const pointer = await loadJson(join(target, 'current.json'), null)
         // 副本只更新仍属于本报告的文件，避免覆盖独立生成的其他稿件。
         if (target !== draft.dir && pointer?.reportId !== draft.reportId) continue
@@ -1477,6 +1640,97 @@ async function readStatus(rt, cfg, scope, period, key, file) {
   }
 }
 
+/** 项目周报只读本周工作日报和项目目录，不扫描会话；返回结构与普通报告一致。 */
+async function readProjectStatus(rt, cfg, projectPath, key, file) {
+  const period = 'weekly'
+  const range = periodRange(period, key)
+  const project = resolveProjectTarget(cfg, projectPath)
+  const draft = project
+    ? await currentDraft(cfg, 'project', period, key, file, project)
+    : { dir: null, drafts: [], name: null, text: null, sha: null, meta: null, reportId: null }
+  const annotations = draft.name
+    ? (await readAnnotations(cfg, 'project', period, key, draft, project).catch(() => null))?.items || []
+    : []
+  const nowKey = currentKey(period)
+  const state = await loadJson(stateFile(), {})
+  const checks = new Map()
+  const isReadable = path => {
+    if (!checks.has(path)) checks.set(path, isReadableDirectory(path))
+    return checks.get(path)
+  }
+  const [sources, outputs, projectReports] = await Promise.all([
+    Promise.all(cfg.sources.map(async source => ({
+      ...source,
+      label: source.label || SOURCE_LABEL[source.kind] || '其它',
+      readable: source.kind === 'dsh'
+        ? typeof rt.ctx.sessionQuery?.listSessions === 'function'
+        : source.kind === 'alma'
+          ? Boolean(await resolveAlmaDatabase(source.path))
+          : source.kind === 'opencode'
+            ? Boolean(await resolveOpenCodeDatabase(source.path))
+            : source.kind === 'antigravity'
+              ? Boolean(await resolveAntigravityDatabase(source.path))
+              : source.kind !== 'unknown' && await isReadable(source.path),
+    }))),
+    Promise.all(cfg.outputs.map(async path => ({
+      path, scopePath: join(path, 'projects'), primary: path === cfg.outputs[0], readable: await isReadable(path),
+    }))),
+    Promise.all(cfg.projectReports.map(async item => {
+      const project = projectOf(item)
+      return {
+        id: projectKeyOfName(project.sourceName),
+        path: project.path,
+        name: project.name,
+        sourceName: project.sourceName,
+        readable: await isReadable(project.path),
+        hasReport: await projectReportExists(cfg, project, key),
+      }
+    })),
+  ])
+  const schedule = project ? projectScheduleOf(cfg, project) : { enabled: false, cron: DEFAULT_CRONS.weekly }
+  const taskId = project ? 'project:' + projectKeyOfName(project.sourceName) + ':weekly' : ''
+  return {
+    ok: true,
+    version: VERSION,
+    scope: 'project',
+    period,
+    key,
+    project: project ? { path: project.path, name: project.name, sourceName: project.sourceName } : null,
+    label: range.label,
+    shortLabel: shortLabelOf(period, key, range),
+    range: { start: range.start, end: range.end },
+    isCurrent: key === nowKey,
+    prevKey: shiftKey(period, key, -1),
+    nextKey: shiftKey(period, key, 1),
+    hasReport: draft.drafts.length > 0,
+    current: draft.name,
+    filePath: draft.name && draft.dir ? join(draft.dir, draft.name) : null,
+    dir: draft.dir,
+    text: draft.text,
+    sha: draft.sha,
+    reportId: draft.reportId,
+    annotations,
+    meta: draft.meta || null,
+    drafts: draft.drafts,
+    config: {
+      sources,
+      outputs,
+      projects: cfg.projects,
+      projectRoots: cfg.projectRoots,
+      projectReports,
+      schedules: cfg.schedules,
+      schedule: {
+        ...schedule,
+        scope: 'project',
+        period,
+        project: project ? project.path : '',
+        nextRunAt: schedule.enabled ? nextCronAt(schedule.cron) : null,
+        lastRunAt: taskId ? state.tasks?.[taskId]?.lastRunAt || null : null,
+      },
+    },
+  }
+}
+
 async function isReadableDirectory(path) {
   try {
     if (!(await stat(path)).isDirectory()) return false
@@ -1521,7 +1775,7 @@ const REPORT_WRITING_RULES = [
   '10. 直接输出报告，不输出思考、规则说明或总结段。示例只说明结构，不能作为本期事实。',
 ].join('\n')
 
-/** 共享事实边界与版式，避免六个入口再次长出不同的建议模板。 */
+/** 共享事实边界与版式，避免各报告入口再次长出不同的建议模板。 */
 function makeReportSystem(scope, period) {
   if (period === 'daily') return [
     '依据当天的' + (scope === 'study' ? '学习' : '工作') + '会话，按实际项目或主题整理日报。',
@@ -1564,6 +1818,19 @@ const MONTHLY_SYSTEM = makeReportSystem('work', 'monthly')
 const STUDY_DAILY_SYSTEM = makeReportSystem('study', 'daily')
 const STUDY_WEEKLY_SYSTEM = makeReportSystem('study', 'weekly')
 const STUDY_MONTHLY_SYSTEM = makeReportSystem('study', 'monthly')
+
+// 项目周报只对单个项目负责；日报不记录后续安排，所以不生成计划章节。
+const PROJECT_WEEKLY_OUTLINE_RULES = '\n统一排版（项目周报）：只输出“## 本周工作与进展”一章，章节标题不写中文序号，由程序统一编号。项目标题写“### 项目名：一句话概括本周主要进展”，标题不编号，标题下直接用 1. 2. 编号写本周具体事项。只写输入中指定的这一个项目，不写“下周计划”，不写问题与需要的支持、个人研究或学习、成果或产出、当前状态等章节或字段，不使用表格、四级标题或装饰符号；不重复“项目周报”主标题和项目、姓名、周期、提交时间等表头，不写数据缺口说明。'
+const PROJECT_WEEKLY_SYSTEM = [
+  '依据本周工作日报中指定项目的内容，整理只面向该项目的项目周报。',
+  '只写输入中指定的项目，其他项目的内容不能进入正文；日报中属于其他项目的事项、产出和总结全部略去。',
+  '只描述已经发生并有记录的工作与进展。方案讨论写成形成方案，代码修改写成修改完成；没有运行、验收或上线记录时，不能写成已验证、已上线或已交付。',
+  '项目标题使用输入给出的项目名，冒号后概括本周主要进展；同一事项的多个小改动合并，按重要程度排列。项目文件夹名只用于定位日报，不能替代或混进项目名称。',
+  '不写“下周计划”：日报不记录后续安排，不能据日报缺失或未完成事项推断计划。',
+  '不写问题与需要的支持、个人研究或学习、成果或产出、当前状态等额外章节或字段；正文不写数据缺口说明。',
+  '使用自然、直接的汇报语气，不写公文套话，不堆内部代号、文件路径、实现过程或逐天流水账。',
+  '篇幅随事项数量调整，不凑条数，不编造数字、成果或掌握程度。',
+].join('\n')
 
 async function callModel(rt, system, user, maxTokens) {
   try {
@@ -2023,6 +2290,120 @@ function formatWeeklyWork(text) {
   ].join('\n\n')
 }
 
+/* ------------------------------ 项目周报 ------------------------------ */
+
+/** 在工作日报里按项目标题取该项目的段落；文件夹名与日报项目标题对应。 */
+function extractDailyProject(text, name) {
+  const target = projectKeyOfName(name)
+  const blocks = []
+  let current = null
+  let fence = null
+  const flush = () => {
+    if (current) blocks.push(current)
+    current = null
+  }
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, '')
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (marker) {
+      if (current) current.lines.push(raw)
+      if (!fence) fence = marker[1]
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null
+      continue
+    }
+    if (fence) {
+      if (current) current.lines.push(raw)
+      continue
+    }
+    const heading = /^###\s+(.*)$/.exec(line)
+    if (heading) {
+      flush()
+      const title = heading[1].trim()
+      if (projectKeyOfName(title.split(/[：:]/)[0]) === target) current = { title, lines: [] }
+      continue
+    }
+    if (/^#{1,2}\s/.test(line)) {
+      flush()
+      continue
+    }
+    if (current) current.lines.push(raw)
+  }
+  flush()
+  const useful = blocks.filter(block => block.lines.some(line => line.trim()))
+  if (!useful.length) return null
+  return {
+    title: useful[0].title,
+    lines: useful.flatMap(block => block.lines),
+  }
+}
+
+/** 模型没给出可用结构时，按日报原样整理，只保留列表事项和产出。 */
+function projectFallbackWeekly(name, blocks) {
+  const details = []
+  const plain = []
+  for (const block of blocks) for (const raw of block.lines) {
+    const line = raw.trim()
+    if (!line) continue
+    if (/^\s*(?:[-*+•·]|\d+[.．、)）])\s+/.test(raw)) {
+      const value = stripListMarker(raw)
+      if (value) details.push(value)
+    } else if (/^(?:产出|交付物|收获)[：:]/.test(line)) {
+      details.push(line)
+    } else if (!/^产出[：:]\s*$/.test(line)) {
+      plain.push(line)
+    }
+  }
+  const unique = [...new Set(details)].slice(0, 12)
+  if (!unique.length) unique.push(clip(plain.join(' '), 300) || '本周日报中有该项目的记录，但缺少可整理的具体事项。')
+  return ['## 一、本周工作与进展', '', '### ' + name + '：本周记录', '', ...unique.map((item, index) => (index + 1) + '. ' + item)].join('\n')
+}
+
+/** 项目周报只保留指定项目的一章，模型若写出多个项目也只取目标项目。 */
+function formatProjectWeekly(text, name) {
+  const sections = splitReportSections(normalizeMarkdown(text))
+  const work = sections.find(section => weeklySectionKind(section.title) === 'work')
+  if (!work) throw new Error('report-outline-missing-content')
+  const projects = parseWeeklyProjects(work.lines)
+  if (!projects.length) throw new Error('report-outline-missing-content')
+  const target = projectKeyOfName(name)
+  const titleName = project => projectKeyOfName(project.title.split(/[：:]/)[0].replace(/[「」『』《》"'“”]/g, ''))
+  // 模型若擅自换项目名，宁可退回日报兜底，也不能把其他项目的内容挂到当前项目上。
+  const chosen = projects.find(project => titleName(project) === target)
+    || (projects.length === 1 && titleName(projects[0]).includes(target) ? projects[0] : null)
+  if (!chosen) throw new Error('report-outline-project-mismatch')
+  const summary = chosen.title.split(/[：:]/).slice(1).join('：').trim()
+  const details = chosen.details.slice()
+  if (!details.length && chosen.lead) details.push(chosen.lead)
+  if (!details.length) throw new Error('report-outline-missing-content')
+  const title = name + (summary ? '：' + summary : '')
+  return ['## 一、本周工作与进展', '', '### ' + title, '', ...details.map((item, index) => (index + 1) + '. ' + item)].join('\n')
+}
+
+function buildProjectInput(project, blocks, missing, absent, cap, range) {
+  const lines = ['项目：' + project.name, '周期：' + weeklyPeriodText(range)]
+  if (project.sourceName !== project.name) lines.push('项目文件夹名：' + project.sourceName)
+  lines.push('已读取日报 ' + blocks.length + ' 天：' + blocks.map(item => item.day.slice(5)).join('、'))
+  if (missing.length) lines.push('缺日报 ' + missing.length + ' 天：' + missing.map(day => day.slice(5)).join('、'))
+  if (absent.length) lines.push('有日报但没有该项目 ' + absent.length + ' 天：' + absent.map(day => day.slice(5)).join('、'))
+  for (const item of blocks) {
+    lines.push('', '=== ' + item.day + ' ' + weekdayOf(dayStart(item.day)) + ' ===')
+    lines.push('### ' + project.name)
+    lines.push(String(item.lines.join('\n')).trim())
+  }
+  const text = lines.join('\n')
+  return text.length <= cap ? text : text.slice(0, cap) + '\n［记录较长，已按预算截断；不据此推断未列出的内容未完成。］'
+}
+
+function projectHeaderOf(project, range, meta) {
+  const lines = ['# 项目周报', '']
+  lines.push('**项目：** ' + project.name + '  ')
+  const author = String(meta.author || '').trim()
+  if (author) lines.push('**姓名：** ' + author + '  ')
+  lines.push('**周报周期：** ' + weeklyPeriodText(range) + '  ')
+  lines.push('**提交时间：** ' + clockStamp(Date.parse(meta.generatedAt) || Date.now()) + '  ')
+  return lines.join('\n') + '\n\n'
+}
+
 /** 把当前稿批注压成给模型的修改意见；去掉用户占位用的 xxxx。 */
 function annotationInput(items) {
   const lines = []
@@ -2313,15 +2694,108 @@ async function generate(rt, cfg, scope, period, key, trigger) {
   return { ok: true, scope, period, key, name, text, meta }
 }
 
-function saveDraft(cfg, scope, period, key, text) {
-  return withReportWrite(() => saveDraftUnlocked(cfg, scope, period, key, text))
+async function generateProject(rt, cfg, projectPath, key, trigger) {
+  const project = resolveProjectTarget(cfg, projectPath)
+  if (!project) return { ok: false, error: 'no-project', message: '请先添加并选择项目文件夹。' }
+  if (!(await isReadableDirectory(project.path))) {
+    return { ok: false, error: 'no-project', message: '项目文件夹不存在或无法访问：' + project.path }
+  }
+  if (cfg.outputs.length === 0) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
+  const startedAt = Date.now()
+  const range = periodRange('weekly', key)
+  const { items, missing } = await readDailyReports(cfg, 'work', range)
+  if (!items.length) return { ok: false, error: 'no-daily', message: '本周还没有工作日报，先生成工作日报再汇总。' }
+
+  const blocks = []
+  const used = []
+  const absent = []
+  for (const item of items) {
+    const block = extractDailyProject(item.text, project.sourceName)
+    if (!block) {
+      absent.push(item.day)
+      continue
+    }
+    used.push(item.day)
+    blocks.push({ day: item.day, ...block })
+  }
+  if (!blocks.length) {
+    return {
+      ok: false,
+      error: 'no-project-daily',
+      message: '本周工作日报中没有「' + project.sourceName + '」项目的记录。请确认项目文件夹名与日报项目标题一致，并已加入工作项目范围。',
+    }
+  }
+
+  const meta = {
+    scope: 'project',
+    period: 'weekly',
+    key,
+    version: VERSION,
+    author: cfg.reportAuthor || '',
+    project: { name: project.name, sourceName: project.sourceName, path: project.path },
+    trigger: trigger || 'manual',
+    generatedAt: new Date().toISOString(),
+    timeZone: TZ,
+    range: { start: new Date(range.start).toISOString(), end: new Date(range.end).toISOString() },
+    dailies: { used, missing, absent },
+  }
+  const incompleteDays = items.filter(item => item.meta?.sourceErrors?.length || item.meta?.unreadable?.length).map(item => item.day)
+  if (incompleteDays.length) {
+    meta.sourceErrors = [{ source: 'daily', message: '以下日报有会话读取错误：' + incompleteDays.map(day => day.slice(5)).join('、') }]
+  }
+
+  const input = buildProjectInput(project, blocks, missing, absent, 2400, range)
+  const system = PROJECT_WEEKLY_SYSTEM + REPORT_WRITING_RULES + PROJECT_WEEKLY_OUTLINE_RULES
+  meta.promptHash = sha256(system).slice(0, 8)
+  let text
+  try {
+    const out = await callModelWithRetry(rt, system, input, 4800)
+    meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
+    text = projectHeaderOf(project, range, meta) + formatProjectWeekly(cleanModelText(out.text), project.name) + '\n'
+  } catch (error) {
+    meta.model = { fallback: true, error: String((error && error.message) || error).slice(0, 240) }
+    text = projectHeaderOf(project, range, meta) + projectFallbackWeekly(project.name, blocks) + '\n'
+  }
+  meta.durationMs = Date.now() - startedAt
+
+  const name = await writeReport(cfg, 'project', 'weekly', key, text, meta, project)
+  await mkdir(join(rt.dataRoot, 'logs', 'report'), { recursive: true })
+  await writeFile(
+    join(rt.dataRoot, 'logs', 'report', `project-${projectSegment(project.sourceName)}-weekly-${key}.jsonl`),
+    JSON.stringify({ at: new Date().toISOString(), trigger: meta.trigger, name, project: meta.project, dailies: meta.dailies, durationMs: meta.durationMs, model: meta.model }) + '\n',
+    { encoding: 'utf8', flag: 'a' },
+  )
+  return { ok: true, scope: 'project', period: 'weekly', key, project: { ...project }, name, text, meta }
 }
 
-async function saveDraftUnlocked(cfg, scope, period, key, text) {
+async function generateAllProjects(rt, cfg, key, trigger) {
+  if (!cfg.projectReports.length) return { ok: false, error: 'no-project', message: '请先添加项目。' }
+  if (!cfg.outputs.length) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
+  const results = []
+  for (const item of cfg.projectReports) {
+    const project = projectOf(item)
+    const result = await generateProject(rt, cfg, project.path, key, trigger)
+    results.push({
+      project: { name: project.name, sourceName: project.sourceName, path: project.path },
+      ok: Boolean(result.ok),
+      error: result.error || null,
+      message: result.message || null,
+      name: result.name || null,
+    })
+  }
+  const generated = results.filter(item => item.ok).length
+  return { ok: true, key, generated, failed: results.length - generated, results }
+}
+
+function saveDraft(cfg, scope, period, key, text, project = null) {
+  return withReportWrite(() => saveDraftUnlocked(cfg, scope, period, key, text, project))
+}
+
+async function saveDraftUnlocked(cfg, scope, period, key, text, project = null) {
   if (cfg.outputs.length === 0) return { ok: false, error: 'no-output' }
-  const dir = reportDir(cfg.outputs[0], scope, period, key)
+  const dir = reportDir(cfg.outputs[0], scope, period, key, project)
   await mkdir(dir, { recursive: true })
-  const original = await currentDraft(cfg, scope, period, key)
+  const original = await currentDraft(cfg, scope, period, key, null, project)
   const existing = await readdir(dir).catch(() => [])
   let index = 1
   while (existing.includes(`edit-${index}.md`)) index += 1
@@ -2329,31 +2803,81 @@ async function saveDraftUnlocked(cfg, scope, period, key, text) {
   const metadata = inheritedReportMeta(original.meta)
   const reportId = original.reportId || name
   for (const root of cfg.outputs) {
-    const target = reportDir(root, scope, period, key)
+    const target = reportDir(root, scope, period, key, project)
     await writeCurrentReport(target, text, metadata, { current: name, reportId, kind: 'edit', updatedAt: new Date().toISOString() })
   }
   return { ok: true, name }
 }
 
-function finalize(cfg, scope, period, key) {
-  return withReportWrite(() => finalizeUnlocked(cfg, scope, period, key))
+function finalize(cfg, scope, period, key, project = null) {
+  return withReportWrite(() => finalizeUnlocked(cfg, scope, period, key, project))
 }
 
-async function finalizeUnlocked(cfg, scope, period, key) {
+async function finalizeUnlocked(cfg, scope, period, key, project = null) {
   if (cfg.outputs.length === 0) return { ok: false, error: 'no-output' }
-  const draft = await currentDraft(cfg, scope, period, key)
+  const draft = await currentDraft(cfg, scope, period, key, null, project)
   if (!draft.name) return { ok: false, error: 'nothing-to-finalize' }
   if (draft.name === 'final.md') return { ok: true, name: 'final.md', at: draft.meta?.final?.at }
   const at = new Date().toISOString()
   const metadata = { ...inheritedReportMeta(draft.meta), final: { at, from: draft.name } }
   for (const root of cfg.outputs) {
-    const target = reportDir(root, scope, period, key)
+    const target = reportDir(root, scope, period, key, project)
     await writeCurrentReport(target, draft.text, metadata, { current: 'final.md', reportId: draft.reportId, kind: 'final', updatedAt: at })
   }
   return { ok: true, name: 'final.md', at }
 }
 
 /* -------------------------------- 定时 -------------------------------- */
+
+async function projectReportExists(cfg, project, key) {
+  if (!cfg.outputs.length) return false
+  const draft = await currentDraft(cfg, 'project', 'weekly', key, null, project)
+  return Boolean(draft.name)
+}
+
+async function hasProjectReport(cfg, project, key) {
+  if (!cfg.outputs.length) return false
+  const dir = reportDir(cfg.outputs[0], 'project', 'weekly', key, project)
+  const drafts = await listDrafts(dir)
+  if (drafts.some(item => item.name === 'final.md')) return true
+  const draft = await currentDraft(cfg, 'project', 'weekly', key, null, project)
+  if (!draft.name) return false
+  const pointer = await loadJson(join(dir, 'current.json'), null)
+  if (pointer?.current === draft.name && pointer.kind && pointer.kind !== 'draft') return true
+  if (!draft.meta?.draftSha256 || draft.text === null) return true
+  return draft.sha !== draft.meta.draftSha256
+}
+
+/** 项目周报按项目各自的 cron 运行；没被改过的当前稿可以刷新。 */
+async function runProjectTasks(rt, cfg, now) {
+  if (!cfg.projectReports.length) return
+  const state = await loadJson(stateFile(), {})
+  const minute = String(Math.floor(now / 60_000))
+  for (const item of cfg.projectReports) {
+    const project = projectOf(item)
+    const task = projectScheduleOf(cfg, project)
+    if (!task.enabled) continue
+    const cron = parseCron(task.cron)
+    if (!cron || !cronMatches(cron, now)) continue
+    const id = 'project:' + projectKeyOfName(project.sourceName) + ':weekly'
+    const key = scheduledKey('weekly', now)
+    if (state.tasks?.[id]?.lastMinute === minute) continue
+    let entry = { ...state.tasks?.[id], lastMinute: minute, lastKey: key }
+    try {
+      if (await hasProjectReport(cfg, project, key)) {
+        entry = { ...entry, skipped: key }
+      } else {
+        const result = await generateProject(rt, cfg, project.path, key, 'schedule')
+        if (!result?.ok) throw new Error(result?.message || result?.error || 'generation-failed')
+        entry = { ...entry, lastRunAt: new Date(now).toISOString(), lastError: null }
+      }
+    } catch (error) {
+      entry = { ...entry, lastError: String(error?.message || error).slice(0, 300), lastErrorAt: new Date(now).toISOString() }
+    }
+    state.tasks = { ...state.tasks, [id]: entry }
+    await saveJson(stateFile(), state)
+  }
+}
 
 async function tick(rt) {
   if (rt.running) return
@@ -2379,6 +2903,7 @@ async function tick(rt) {
       generate: ({ scope, period, key }) => generate(rt, cfg, scope, period, key, 'schedule'),
       persist: (nextState) => saveJson(stateFile(), nextState),
     })
+    await runProjectTasks(rt, cfg, Date.now())
   } finally {
     rt.running = false
   }
@@ -2409,7 +2934,7 @@ function pickPeriod(value) {
 }
 
 function pickScope(value) {
-  return value === 'study' ? 'study' : 'work'
+  return value === 'study' ? 'study' : value === 'project' ? 'project' : 'work'
 }
 
 function pickKey(period, value) {
@@ -2480,9 +3005,12 @@ export function apply(ctx, rawConfig) {
         try {
           const url = new URL(req.url, 'http://local')
           const scope = pickScope(url.searchParams.get('scope'))
-          const period = pickPeriod(url.searchParams.get('period'))
+          const period = scope === 'project' ? 'weekly' : pickPeriod(url.searchParams.get('period'))
           const key = pickKey(period, url.searchParams.get('key'))
           const cfg = await loadConfig(rt)
+          if (scope === 'project') {
+            return send(res, 200, await readProjectStatus(rt, cfg, url.searchParams.get('project'), key, url.searchParams.get('file')))
+          }
           send(res, 200, await readStatus(rt, cfg, scope, period, key, url.searchParams.get('file')))
         } catch (error) {
           send(res, 500, { ok: false, error: String((error && error.message) || error) })
@@ -2503,9 +3031,12 @@ export function apply(ctx, rawConfig) {
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const scope = pickScope(parsed.scope)
+          const cfg = await loadConfig(rt)
+          if (scope === 'project') {
+            return send(res, 200, await generateProject(rt, cfg, parsed.project, pickKey('weekly', parsed.key), 'manual'))
+          }
           const period = pickPeriod(parsed.period)
           const key = pickKey(period, parsed.key)
-          const cfg = await loadConfig(rt)
           send(res, 200, await generate(rt, cfg, scope, period, key, 'manual'))
         } catch (error) {
           send(res, 500, { ok: false, error: String((error && error.message) || error) })
@@ -2513,6 +3044,27 @@ export function apply(ctx, rawConfig) {
       },
     }),
     'daily-report.generate-route',
+  )
+
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: '/report/generate-all',
+      handler: async (req, res) => {
+        if (req.method === 'OPTIONS') return send(res, 204, {})
+        if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
+        try {
+          const body = await readBody(req)
+          const parsed = body ? JSON.parse(body) : {}
+          const key = pickKey('weekly', parsed.key)
+          const cfg = await loadConfig(rt)
+          send(res, 200, await generateAllProjects(rt, cfg, key, 'manual'))
+        } catch (error) {
+          send(res, 500, { ok: false, error: String((error && error.message) || error) })
+        }
+      },
+    }),
+    'daily-report.generate-all-route',
   )
 
   ctx.effect(
@@ -2543,12 +3095,14 @@ export function apply(ctx, rawConfig) {
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const scope = pickScope(parsed.scope)
-          const period = pickPeriod(parsed.period)
+          const period = scope === 'project' ? 'weekly' : pickPeriod(parsed.period)
           const key = pickKey(period, parsed.key)
           const text = typeof parsed.text === 'string' ? parsed.text : ''
           if (!text.trim()) return send(res, 400, { ok: false, error: 'empty' })
           const cfg = await loadConfig(rt)
-          send(res, 200, await saveDraft(cfg, scope, period, key, text))
+          const project = scope === 'project' ? resolveProjectTarget(cfg, parsed.project) : null
+          if (scope === 'project' && !project) return send(res, 400, { ok: false, error: 'no-project' })
+          send(res, 200, await saveDraft(cfg, scope, period, key, text, project))
         } catch (error) {
           send(res, 500, { ok: false, error: String((error && error.message) || error) })
         }
@@ -2568,10 +3122,12 @@ export function apply(ctx, rawConfig) {
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const scope = pickScope(parsed.scope)
-          const period = pickPeriod(parsed.period)
+          const period = scope === 'project' ? 'weekly' : pickPeriod(parsed.period)
           const key = pickKey(period, parsed.key)
           const cfg = await loadConfig(rt)
-          send(res, 200, await finalize(cfg, scope, period, key))
+          const project = scope === 'project' ? resolveProjectTarget(cfg, parsed.project) : null
+          if (scope === 'project' && !project) return send(res, 400, { ok: false, error: 'no-project' })
+          send(res, 200, await finalize(cfg, scope, period, key, project))
         } catch (error) {
           send(res, 500, { ok: false, error: String((error && error.message) || error) })
         }
@@ -2589,14 +3145,14 @@ export function apply(ctx, rawConfig) {
         try {
           if (req.method === 'GET') {
             const cfg = await loadConfig(rt)
-            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, schedule: cfg.schedule, schedules: cfg.schedules })
+            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, projectReports: cfg.projectReports, projectSchedules: cfg.projectSchedules, schedule: cfg.schedule, schedules: cfg.schedules })
           }
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const cfg = await updateConfig(rt, parsed)
           if (cfg && cfg.ok === false) return send(res, 400, cfg)
-          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, schedule: cfg.schedule, schedules: cfg.schedules })
+          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, projectReports: cfg.projectReports, projectSchedules: cfg.projectSchedules, schedule: cfg.schedule, schedules: cfg.schedules })
         } catch (error) {
           send(res, 400, { ok: false, error: String((error && error.message) || error) })
         }
@@ -2615,9 +3171,14 @@ export function apply(ctx, rawConfig) {
           const cfg = await loadConfig(rt)
           if (req.method === 'GET') {
             const url = new URL(req.url, 'http://local')
-            const period = pickPeriod(url.searchParams.get('period'))
             const scope = pickScope(url.searchParams.get('scope'))
+            const period = scope === 'project' ? 'weekly' : pickPeriod(url.searchParams.get('period'))
             const key = pickKey(period, url.searchParams.get('key'))
+            if (scope === 'project') {
+              const project = resolveProjectTarget(cfg, url.searchParams.get('project'))
+              if (!project) return send(res, 200, { ok: true, items: [], file: null, draft: { name: null, sha: null } })
+              return send(res, 200, await readAnnotations(cfg, scope, period, key, null, project))
+            }
             return send(res, 200, await readAnnotations(cfg, scope, period, key))
           }
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent Daily Report",
-    "description": "Generates daily, weekly, and monthly reports from local and synced Agent sessions, with annotations, revisions, schedules, and multiple output folders."
+    "description": "Generates daily, weekly, and monthly reports plus one weekly report per project, with project name mapping, batch generation, annotations, revisions, schedules, and multiple output folders."
   }
 }

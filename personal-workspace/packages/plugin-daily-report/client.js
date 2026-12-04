@@ -8,6 +8,7 @@ window.__ModuleLoader__.load({
     const PANEL_KEY = 'daily-report'
     const STATUS_URL = '/report/status'
     const GENERATE_URL = '/report/generate'
+    const GENERATE_ALL_URL = '/report/generate-all'
     const CONFIG_URL = '/report/config'
     const REVISE_URL = '/report/revise'
     const ANNOTATIONS_URL = '/report/annotations'
@@ -29,6 +30,7 @@ window.__ModuleLoader__.load({
     const SCOPES = [
       { key: 'work', label: '工作' },
       { key: 'study', label: '学习' },
+      { key: 'project', label: '项目' },
     ]
     const INITIAL_SELECTION = { scope: 'work', period: 'daily', key: null }
 
@@ -330,6 +332,7 @@ window.__ModuleLoader__.load({
       const [newSource, setNewSource] = useState('')
       const [newOutput, setNewOutput] = useState('')
       const [newProjectPath, setNewProjectPath] = useState('')
+      const [newProjectName, setNewProjectName] = useState('')
       const [cronDraft, setCronDraft] = useState(null)
       const [annotations, setAnnotations] = useState(reportAnnotationsWarm)
       const [showHistory, setShowHistory] = useState(false)
@@ -399,6 +402,7 @@ window.__ModuleLoader__.load({
         try {
           const query = new URLSearchParams({ scope: target.scope, period: target.period })
           if (target.key) query.set('key', target.key)
+          if (target.scope === 'project' && target.project) query.set('project', target.project)
           const result = await callJson(STATUS_URL + '?' + query.toString())
           if (!alive.current || target !== requested.current || sequence !== loadSequence.current) return null
           if (!result.ok) {
@@ -406,17 +410,31 @@ window.__ModuleLoader__.load({
             say('err', failureText(result, '读取失败'))
             return null
           }
+          // 项目空间首次打开或项目被移除后，默认选中第一个项目。
+          if (target.scope === 'project' && !result.project) {
+            const first = result.config?.projectReports?.[0]
+            if (first) {
+              const retarget = { ...target, project: first.path, key: result.key }
+              requested.current = retarget
+              return load(retarget, navigate, onCommit)
+            }
+          }
           const previous = displayed.current
           const scopeChanged = target.scope !== previous.scope
-          const changed = scopeChanged || target.period !== previous.period || result.key !== previous.key
-          const next = changed ? { ...target, key: result.key } : previous
+          const selectedProject = target.scope === 'project' ? result.project?.path || '' : null
+          const projectChanged = target.scope === 'project' && selectedProject !== (previous.project || '')
+          const changed = scopeChanged || target.period !== previous.period || result.key !== previous.key || projectChanged
+          const next = changed ? { ...target, key: result.key, ...(target.scope === 'project' ? { project: selectedProject } : {}) } : previous
           requested.current = next
           displayed.current = next
           // 将期间选择与正文一起提交，读取期间保留原来的完整视图。
           setSelection(next)
           setStatus(result)
           if (isDefaultReport(result)) reportWarm = result
-          if (scopeChanged) setNewProjectPath('')
+          if (scopeChanged) {
+            setNewProjectPath('')
+            setNewProjectName('')
+          }
           if (Array.isArray(result.annotations) && (changed || annotationSequence === annotationLoadSequence.current)) {
             ++annotationLoadSequence.current
             if (isDefaultReport(result)) reportAnnotationsWarm = result.annotations
@@ -452,6 +470,7 @@ window.__ModuleLoader__.load({
         const target = displayed.current
         const query = new URLSearchParams({ scope: target.scope, period: target.period })
         if (target.key) query.set('key', target.key)
+        if (target.scope === 'project' && target.project) query.set('project', target.project)
         const result = await callJson(ANNOTATIONS_URL + '?' + query.toString())
         if (!alive.current || target !== displayed.current || sequence !== annotationLoadSequence.current) return
         if (!result || !result.ok || !Array.isArray(result.items)) return
@@ -566,6 +585,7 @@ window.__ModuleLoader__.load({
             scope: requested.current.scope,
             period: requested.current.period,
             key: requested.current.key,
+            project: requested.current.project,
             kind: draft.kind,
             quote: draft.quote,
             blockText: draft.blockText,
@@ -600,6 +620,7 @@ window.__ModuleLoader__.load({
             scope: requested.current.scope,
             period: requested.current.period,
             key: requested.current.key,
+            project: requested.current.project,
             id: annotationEditing.id,
             note,
           }))
@@ -630,6 +651,7 @@ window.__ModuleLoader__.load({
             scope: requested.current.scope,
             period: requested.current.period,
             key: requested.current.key,
+            project: requested.current.project,
             id: item.id,
           }))
           if (!alive.current || target !== requested.current) return
@@ -710,14 +732,24 @@ window.__ModuleLoader__.load({
 
       const switchPeriod = useCallback((next) => {
         const current = requested.current
-        if (next === current.period) return
+        if (current.scope === 'project' || next === current.period) return
         navigate({ ...current, period: next, key: null })
       }, [navigate])
 
       const switchScope = useCallback((next) => {
         const current = requested.current
         if (next === current.scope) return
-        navigate({ ...current, scope: next, key: null })
+        if (next === 'project') {
+          navigate({ ...current, scope: next, period: 'weekly', project: current.project || '', key: null })
+          return
+        }
+        navigate({ ...current, scope: next, period: current.period || 'daily', key: null })
+      }, [navigate])
+
+      const selectProject = useCallback((path) => {
+        const current = requested.current
+        if (current.scope !== 'project' || path === current.project) return
+        navigate({ ...current, period: 'weekly', project: path, key: null })
       }, [navigate])
 
       const move = useCallback((delta) => {
@@ -736,11 +768,12 @@ window.__ModuleLoader__.load({
         setBusy('generate')
         setNote(null)
         try {
-          const result = await callJson(GENERATE_URL, pointsTo({ scope, period, key }))
+          const result = await callJson(GENERATE_URL, pointsTo({ ...target }))
           if (!alive.current || target !== requested.current) return
           if (!result.ok) {
             const guidance = {
-              'no-project': '请先添加项目路径，再生成日报。',
+              'no-project': '请先添加项目路径，再生成报告。',
+              'no-project-daily': '本周工作日报中没有该项目的记录。',
               'no-daily': '本期暂无可汇总的日报，请先生成日报。',
               'no-output': '请先设置报告保存位置。',
             }[result.error]
@@ -753,6 +786,38 @@ window.__ModuleLoader__.load({
           if (alive.current) setBusy('')
         }
       }, [key, load, loading, period, say, scope])
+
+      const generateAll = useCallback(async () => {
+        if (operating.current || loading || annotationOpen || annotationEditing || annotationBusy) return
+        const target = requested.current
+        operating.current = true
+        ++loadSequence.current
+        reading.current = false
+        setBusy('generate-all')
+        setNote(null)
+        try {
+          const result = await callJson(GENERATE_ALL_URL, pointsTo({ key: target.key }))
+          if (!alive.current || target !== requested.current) return
+          if (!result.ok) {
+            const guidance = {
+              'no-project': '请先添加项目。',
+              'no-output': '请先设置报告保存位置。',
+            }[result.error]
+            say(guidance ? 'warn' : 'err', guidance ? (result.message || guidance) : failureText(result, '生成失败'), 'projects')
+            return
+          }
+          const results = Array.isArray(result.results) ? result.results : []
+          const failed = results.filter(item => !item.ok)
+          const detail = failed.map(item => (item.project?.name || item.project?.sourceName || '项目') + '：' + (item.message || item.error || '生成失败')).join('；')
+          if (!failed.length) say('ok', '已生成 ' + result.generated + ' 份项目周报', 'projects')
+          else if (result.generated) say('warn', '已生成 ' + result.generated + ' 份，' + failed.length + ' 份未生成。' + detail, 'projects')
+          else say('err', '项目周报未生成。' + detail, 'projects')
+          await load(target)
+        } finally {
+          operating.current = false
+          if (alive.current) setBusy('')
+        }
+      }, [annotationBusy, annotationEditing, annotationOpen, load, loading, say])
 
       const revise = useCallback(async () => {
         if (operating.current || loading || annotationBusy || annotationOpen || annotationEditing) return
@@ -812,17 +877,23 @@ window.__ModuleLoader__.load({
       }, [load, loading, say])
 
       const config = status?.config || {}
-      const task = config.schedules?.[scope]?.[period] || (scope === 'work' && period === 'daily' ? config.schedule : null) || { enabled: false, cron: DEFAULT_CRONS[period] }
-      const schedule = { ...task, nextRunAt: config.schedule?.nextRunAt }
-      const cronSelection = scope + ':' + period
+      const projectReports = config.projectReports || []
+      const currentProject = status?.project || null
+      const task = scope === 'project'
+        ? (config.schedule || { enabled: false, cron: DEFAULT_CRONS.weekly })
+        : config.schedules?.[scope]?.[period] || (scope === 'work' && period === 'daily' ? config.schedule : null) || { enabled: false, cron: DEFAULT_CRONS[period] }
+      const schedule = scope === 'project'
+        ? { ...task, nextRunAt: task.nextRunAt || null }
+        : { ...task, nextRunAt: config.schedule?.nextRunAt }
+      const cronSelection = scope + ':' + period + (scope === 'project' ? ':' + (currentProject?.path || '') : '')
       const cronInput = cronDraft?.selection === cronSelection ? cronDraft.value : schedule.cron || DEFAULT_CRONS[period]
 
       useEffect(() => {
-        setCronDraft({ selection: scope + ':' + period, value: schedule.cron || DEFAULT_CRONS[period] })
-      }, [schedule.cron, scope, period])
+        setCronDraft({ selection: cronSelection, value: schedule.cron || DEFAULT_CRONS[period] })
+      }, [cronSelection, schedule.cron, scope, period])
       const sources = config.sources || []
       const outputs = config.outputs || []
-      const scopeLabel = scope === 'study' ? '学习' : '工作'
+      const scopeLabel = scope === 'study' ? '学习' : scope === 'project' ? '项目' : '工作'
       const savedProjectRoots = config.projectRoots?.[scope]
       const projectRoots = savedProjectRoots || []
       const hasLegacyProjects = !savedProjectRoots && config.projects?.some(item => item.scope === scope)
@@ -830,7 +901,9 @@ window.__ModuleLoader__.load({
       const blocked = Boolean(busy) || loading
       const navigating = Boolean(status) && loading && !busy
       const preservingControls = Boolean(status) && (busy === 'config' || (loading && !busy))
-      const generateUnavailable = Boolean(annotationBusy || annotationOpen || annotationEditing || !status || (period === 'daily' && !hasProjects))
+      const projectReady = scope !== 'project' || Boolean(currentProject)
+      const generateUnavailable = Boolean(annotationBusy || annotationOpen || annotationEditing || !status
+        || (!projectReady) || (period === 'daily' && scope !== 'project' && !hasProjects))
       const primaryMuted = Boolean(busy) || generateUnavailable
 
       useLayoutEffect(() => {
@@ -839,15 +912,19 @@ window.__ModuleLoader__.load({
         projectSectionRef.current?.querySelector('input')?.focus({ preventScroll: true })
       }, [blocked])
 
+      const scheduleTarget = scope === 'project'
+        ? { scope, period: 'weekly', project: currentProject?.path || '' }
+        : { scope, period }
+
       const toggleSchedule = useCallback(() => {
-        patchConfig({ schedule: { scope, period, cron: cronInput.trim().replace(/\s+/g, ' '), enabled: !schedule.enabled } }, 'schedule')
-      }, [cronInput, patchConfig, period, schedule.enabled, scope])
+        patchConfig({ schedule: { ...scheduleTarget, cron: cronInput.trim().replace(/\s+/g, ' '), enabled: !schedule.enabled } }, 'schedule')
+      }, [cronInput, patchConfig, schedule.enabled, scheduleTarget])
 
       const commitCron = useCallback(() => {
         const value = cronInput.trim().replace(/\s+/g, ' ')
         if (value === schedule.cron) return
-        patchConfig({ schedule: { scope, period, cron: value } }, 'schedule')
-      }, [cronInput, patchConfig, period, schedule.cron, scope])
+        patchConfig({ schedule: { ...scheduleTarget, cron: value } }, 'schedule')
+      }, [cronInput, patchConfig, schedule.cron, scheduleTarget])
 
       const addSource = useCallback(async () => {
         const path = newSource.trim()
@@ -905,6 +982,43 @@ window.__ModuleLoader__.load({
         await patchConfig({ projectRoots: { [scope]: projectRoots.filter(value => value !== path) } }, 'projects', () => {
           if (requested.current.scope === scope) restoreProjectPathFocus.current = true
         })
+      }
+
+      const addProjectReport = async () => {
+        const path = newProjectPath.trim()
+        if (!path || annotationOpen || annotationEditing || annotationBusy) return
+        const name = newProjectName.trim()
+        const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        if (projectReports.some(item => item.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === normalized)) {
+          say('warn', '这个目录已添加。', 'projects')
+          return
+        }
+        const previous = requested.current
+        requested.current = { ...previous, scope: 'project', period: 'weekly', project: path, key: null }
+        const list = [...projectReports.map(item => ({ path: item.path, name: item.name })), { path, name }]
+        const ok = await patchConfig({ projectReports: list }, 'projects', () => {
+          if (requested.current.scope !== 'project') return
+          restoreProjectPathFocus.current = true
+          setNewProjectPath(current => current.trim() === path ? '' : current)
+          setNewProjectName(current => current.trim() === name ? '' : current)
+        })
+        if (!ok) requested.current = previous
+      }
+
+      const removeProjectReport = async ({ path }) => {
+        if (annotationOpen || annotationEditing || annotationBusy) return
+        const list = projectReports.filter(item => item.path !== path).map(item => ({ path: item.path, name: item.name }))
+        const previous = requested.current
+        const removingCurrent = previous.project === path
+        requested.current = {
+          ...previous,
+          project: removingCurrent ? (list[0]?.path || '') : previous.project,
+          key: removingCurrent ? null : previous.key,
+        }
+        const ok = await patchConfig({ projectReports: list }, 'projects', () => {
+          if (requested.current.scope === 'project') restoreProjectPathFocus.current = true
+        })
+        if (!ok) requested.current = previous
       }
 
       const meta = (status && status.meta) || null
@@ -1007,6 +1121,10 @@ window.__ModuleLoader__.load({
               '.pw-rep-tab{border:none;background:transparent;color:' + C.dim + ';border-radius:6px;padding:0 10px;height:28px;font-size:12px;cursor:pointer;font-family:inherit;transition:background 120ms ease,color 120ms ease}',
               '.pw-rep-tab:hover{background:' + C.layer2 + '}',
               '.pw-rep-tab[data-on="1"]{background:' + C.base + ';color:' + C.text + ';box-shadow:0 1px 2px rgba(0,0,0,0.08)}',
+              '.pw-rep-project-tab{display:inline-flex;align-items:center;gap:5px;max-width:220px;overflow:hidden;white-space:nowrap}',
+              '.pw-rep-project-tab[data-on="1"]{background:' + C.brand + ';color:' + C.onBrand + ';box-shadow:none}',
+              '.pw-rep-project-tab[data-on="1"]:hover{background:' + C.brand + ';color:' + C.onBrand + '}',
+              '.pw-rep-period-static{display:inline-flex;align-items:center;justify-content:center;cursor:default;pointer-events:none}',
               '.pw-rep-link{border:none;background:transparent;color:' + C.brand + ';font-size:13px;cursor:pointer;padding:0;font-family:inherit;line-height:22px;display:inline-flex;align-items:center;min-height:24px}',
               '.pw-rep-link:hover{text-decoration:underline;text-underline-offset:3px}',
               '.pw-rep-link[disabled]{color:' + C.faint + ';cursor:default}',
@@ -1039,20 +1157,41 @@ window.__ModuleLoader__.load({
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
               h('h1', { style: S.title }, '报告'),
-              h('button', { type: 'button', style: primaryMuted ? S.primaryDisabled : S.primary, disabled: blocked || generateUnavailable, 'data-keep-tone': primaryMuted ? undefined : '1', onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
+              h('button', { type: 'button', style: primaryMuted ? S.primaryDisabled : S.primary, title: scope === 'project' ? '生成当前项目周报' : undefined, disabled: blocked || generateUnavailable, 'data-keep-tone': primaryMuted ? undefined : '1', onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
           ),
           h('div', { style: S.toolbar, className: 'pw-report-toolbar', 'aria-busy': loading },
             h('div', { style: S.filters },
               h('div', { style: S.scopeTabs, role: 'group', 'aria-label': '报告空间' }, SCOPES.map((item) =>
                 h('button', { key: item.key, type: 'button', className: 'pw-rep-scope', 'data-on': item.key === scope ? '1' : '0', 'aria-pressed': item.key === scope, onClick: () => switchScope(item.key) }, item.label),
               )),
-              h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' }, PERIODS.map((item) =>
-                h('button', { key: item.key, type: 'button', className: 'pw-rep-tab', 'data-on': item.key === period ? '1' : '0', 'aria-pressed': item.key === period, onClick: () => switchPeriod(item.key) }, item.label),
-              )),
+              scope === 'project'
+                ? h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' },
+                    h('span', { className: 'pw-rep-tab pw-rep-period-static', 'data-on': '1', 'aria-current': 'true' }, '周报'))
+                : h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' }, PERIODS.map((item) =>
+                    h('button', { key: item.key, type: 'button', className: 'pw-rep-tab', 'data-on': item.key === period ? '1' : '0', 'aria-pressed': item.key === period, onClick: () => switchPeriod(item.key) }, item.label),
+                  )),
+              scope === 'project' && projectReports.length
+                ? h('div', { style: S.projectTabs, role: 'group', 'aria-label': '项目' }, projectReports.map((item) => {
+                    const selected = item.path === currentProject?.path
+                    return h('button', {
+                      key: item.path,
+                      type: 'button',
+                      className: 'pw-rep-tab pw-rep-project-tab',
+                      'data-on': selected ? '1' : '0',
+                      'aria-pressed': selected,
+                      'aria-current': selected ? 'true' : undefined,
+                      'aria-label': item.name,
+                      title: item.path,
+                      onClick: () => selectProject(item.path),
+                    },
+                      h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
+                    )
+                  }))
+                : null,
             ),
             h('div', { style: S.navGroup },
               status && !status.isCurrent
-                ? h('button', { type: 'button', className: 'pw-rep-link pw-rep-back', style: { marginRight: 8 }, disabled: loading, 'data-keep-tone': navigating ? '1' : undefined, onClick: () => navigate({ scope, period, key: null }) }, '回到当前')
+                ? h('button', { type: 'button', className: 'pw-rep-link pw-rep-back', style: { marginRight: 8 }, disabled: loading, 'data-keep-tone': navigating ? '1' : undefined, onClick: () => navigate({ ...requested.current, key: null }) }, '回到当前')
                 : null,
               h('button', { type: 'button', className: 'pw-rep-nav', 'aria-label': '上一期', disabled: loading || !status?.prevKey, 'data-keep-tone': navigating && status?.prevKey ? '1' : undefined, onClick: () => move(-1) }, h(Chevron, { dir: 'left' })),
               h('span', { style: S.dateText }, rangeText),
@@ -1070,15 +1209,24 @@ window.__ModuleLoader__.load({
               : null,
 
             h(Record, {
-              title: scopeLabel + periodLabel,
+              title: scope === 'project'
+                ? '项目周报' + (currentProject ? ' · ' + currentProject.name : '')
+                : scopeLabel + periodLabel,
               time: hasReport ? when(status.drafts?.[0]?.at) : null,
               status: hasReport ? (incomplete ? '数据不完整' : '已生成') : null,
               tone: incomplete ? 'warn' : null,
-              empty: status ? '本期尚未生成' : '读取中…',
+              empty: status
+                ? (scope === 'project' && !projectReports.length ? '尚未添加项目' : '本期尚未生成')
+                : '读取中…',
               action: hasReport
                 ? h('button', { type: 'button', className: 'pw-rep-ghost', 'aria-expanded': preview, 'aria-controls': preview ? 'report-preview' : undefined, onClick: () => setPreview(!preview) }, preview ? '收起' : '预览')
                 : null,
-              stats: hasReport ? [
+              stats: hasReport ? (scope === 'project' ? [
+                meta?.dailies ? { label: '项目记录', value: meta.dailies.used.length + ' 天' } : null,
+                meta?.dailies?.absent?.length ? { label: '无该项目', value: meta.dailies.absent.length + ' 天' } : null,
+                meta?.dailies?.missing?.length ? { label: '缺日报', value: meta.dailies.missing.length + ' 天', tone: 'warn' } : null,
+                meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
+              ] : [
                 period !== 'daily' && meta?.dailies ? { label: '日报', value: meta.dailies.used.length + ' 天' } : null,
                 stats ? { label: period === 'daily' ? '会话' : '会话累计', value: stats.sessions || 0 } : null,
                 stats?.errors ? { label: '报错', value: stats.errors, tone: 'err' } : null,
@@ -1086,7 +1234,7 @@ window.__ModuleLoader__.load({
                   .filter(name => counts?.[name])
                   .map(name => ({ label: SOURCE_LABEL[name], value: counts[name] })),
                 meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
-              ] : [],
+              ]) : [],
               body: [
                 incomplete ? h('div', { role: 'alert', style: S.issues },
                   '数据可能不完整：', [
@@ -1164,58 +1312,136 @@ window.__ModuleLoader__.load({
               ],
             }),
 
-            h(Section, {
-              title: scopeLabel + '项目',
-              desc: '填写纳入当前日报的本机项目目录或同步库内的项目目录',
-              body: h('div', { className: 'pw-rep-project-paths', ref: projectSectionRef },
-                h(PathList, {
-                  rows: projectRoots.map(path => ({ path, readable: !config.unreadableProjectPaths?.includes(path) })),
-                  empty: !status ? '正在读取路径' : hasLegacyProjects
-                    ? '当前沿用已有项目配置，添加路径后会自动归类'
-                    : '尚未添加路径',
-                  onRemove: removeProjectPath, busy: blocked,
+            scope === 'project'
+              ? h(Section, {
+                  title: '项目',
+                  desc: '填写项目目录；项目名称用于周报标题',
+                  tools: projectReports.length > 1
+                    ? [h('button', {
+                        key: 'generate-all',
+                        type: 'button',
+                        style: S.ghost,
+                        disabled: blocked || annotationOpen || annotationEditing || annotationBusy || busy === 'generate-all',
+                        onClick: generateAll,
+                      }, busy === 'generate-all' ? '生成中…' : '生成本周全部')]
+                    : null,
+                  body: h('div', { className: 'pw-rep-project-paths', ref: projectSectionRef },
+                    projectReports.length
+                      ? h('div', { style: S.list, className: 'pw-path-list' }, projectReports.map(item => {
+                          const selected = item.path === currentProject?.path
+                          return h('div', { key: item.path, style: { ...S.pathRow, minHeight: 56 }, className: 'pw-path-row', 'data-current': selected ? '1' : undefined },
+                            h('div', { style: { ...S.pathField, flexDirection: 'column', alignItems: 'stretch', gap: 2, padding: '7px 10px 7px 12px', boxShadow: selected ? 'inset 2px 0 0 ' + C.brand : undefined }, className: 'pw-path-field' },
+                              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+                                h('span', { style: { fontSize: 13, fontWeight: 550, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
+                                h('span', { style: { fontSize: 11, color: item.hasReport ? C.ok : C.dim, flex: '0 0 auto' } }, item.hasReport ? '已生成' : '未生成'),
+                                item.readable === false ? h('span', { style: { fontSize: 11, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null,
+                              ),
+                              h('span', { style: { ...S.fieldPath, fontSize: 11, lineHeight: '18px' }, title: item.path }, item.path),
+                            ),
+                            h('button', {
+                              type: 'button',
+                              style: { ...S.fieldAction, color: C.err },
+                              className: 'pw-path-remove',
+                              'aria-label': '移除 ' + item.name,
+                              disabled: blocked || annotationOpen || annotationEditing || annotationBusy,
+                              onClick: () => removeProjectReport(item),
+                            }, '移除'),
+                          )
+                        }))
+                      : null,
+                    h('div', { style: { ...S.pathRow, marginTop: 8 }, className: 'pw-path-row pw-path-add-row' },
+                      h('div', { style: { ...S.pathField, flexWrap: 'wrap', gap: 8, minWidth: 0 }, className: 'pw-path-field pw-path-add' },
+                        h('input', {
+                          style: { ...S.pathInput, flex: '1 1 220px' },
+                          value: newProjectPath,
+                          placeholder: '填写项目目录路径',
+                          'aria-label': '填写项目目录路径',
+                          spellCheck: false,
+                          disabled: blocked || annotationOpen || annotationEditing || annotationBusy,
+                          onChange: event => setNewProjectPath(event.target.value),
+                          onKeyDown: event => {
+                            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !blocked && newProjectPath.trim()) addProjectReport()
+                          },
+                        }),
+                        h('input', {
+                          style: { ...S.pathInput, flex: '0 1 260px', minWidth: 140, borderLeft: '1px solid ' + C.border, paddingLeft: 10 },
+                          value: newProjectName,
+                          placeholder: '项目名称（可选）',
+                          'aria-label': '项目名称',
+                          maxLength: 80,
+                          spellCheck: false,
+                          disabled: blocked || annotationOpen || annotationEditing || annotationBusy,
+                          onChange: event => setNewProjectName(event.target.value),
+                          onKeyDown: event => {
+                            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !blocked && newProjectPath.trim()) addProjectReport()
+                          },
+                        }),
+                      ),
+                      h('button', {
+                        type: 'button',
+                        className: 'pw-path-add-button',
+                        style: { ...S.fieldAction, color: C.brand },
+                        disabled: blocked || annotationOpen || annotationEditing || annotationBusy || !status || !newProjectPath.trim(),
+                        onClick: addProjectReport,
+                      }, '添加'),
+                    ),
+                    note?.area === 'projects' ? h(Notice, { note }) : null,
+                  ),
+                })
+              : h(Section, {
+                  title: scopeLabel + '项目',
+                  desc: '填写纳入当前日报的本机项目目录或同步库内的项目目录',
+                  body: h('div', { className: 'pw-rep-project-paths', ref: projectSectionRef },
+                    h(PathList, {
+                      rows: projectRoots.map(path => ({ path, readable: !config.unreadableProjectPaths?.includes(path) })),
+                      empty: !status ? '正在读取路径' : hasLegacyProjects
+                        ? '当前沿用已有项目配置，添加路径后会自动归类'
+                        : '尚未添加路径',
+                      onRemove: removeProjectPath, busy: blocked,
+                    }),
+                    h(AddRow, {
+                      value: newProjectPath, onChange: setNewProjectPath,
+                      onAdd: addProjectPath, placeholder: '填写项目目录路径', busy: blocked || !status,
+                    }),
+                    note?.area === 'projects' ? h(Notice, { note }) : null,
+                  ),
                 }),
-                h(AddRow, {
-                  value: newProjectPath, onChange: setNewProjectPath,
-                  onAdd: addProjectPath, placeholder: '填写项目目录路径', busy: blocked || !status,
-                }),
-                note?.area === 'projects' ? h(Notice, { note }) : null,
-              ),
-            }),
 
-            h(Section, {
-              title: '定时任务',
-              meta: schedule.enabled && schedule.nextRunAt
-                ? '下次运行：' + when(schedule.nextRunAt)
-                : null,
-              body: note?.area === 'schedule' ? h(Notice, { note }) : null,
-              tools: [
-                h('input', {
-                  key: 'cron',
-                  type: 'text',
-                  style: S.cron,
-                  value: cronInput,
-                  placeholder: DEFAULT_CRONS[period],
-                  spellCheck: false,
-                  disabled: blocked,
-                  onChange: (event) => setCronDraft({ selection: cronSelection, value: event.target.value }),
-                  onBlur: (event) => {
-                    if (event.relatedTarget?.getAttribute('role') !== 'switch') commitCron()
-                  },
-                  onKeyDown: (event) => {
-                    if (event.key === 'Enter') event.currentTarget.blur()
-                  },
-                  'aria-label': 'cron 表达式',
-                }),
-                h(Switch, { key: 'switch', checked: schedule.enabled, disabled: blocked, onChange: toggleSchedule }),
-              ],
-            }),
+            scope !== 'project' || currentProject
+              ? h(Section, {
+                  title: '定时任务',
+                  meta: schedule.enabled && schedule.nextRunAt
+                    ? '下次运行：' + when(schedule.nextRunAt)
+                    : null,
+                  body: note?.area === 'schedule' ? h(Notice, { note }) : null,
+                  tools: [
+                    h('input', {
+                      key: 'cron',
+                      type: 'text',
+                      style: S.cron,
+                      value: cronInput,
+                      placeholder: DEFAULT_CRONS[period],
+                      spellCheck: false,
+                      disabled: blocked,
+                      onChange: (event) => setCronDraft({ selection: cronSelection, value: event.target.value }),
+                      onBlur: (event) => {
+                        if (event.relatedTarget?.getAttribute('role') !== 'switch') commitCron()
+                      },
+                      onKeyDown: (event) => {
+                        if (event.key === 'Enter') event.currentTarget.blur()
+                      },
+                      'aria-label': 'cron 表达式',
+                    }),
+                    h(Switch, { key: 'switch', checked: schedule.enabled, disabled: blocked, onChange: toggleSchedule }),
+                  ],
+                })
+              : null,
 
             h('details', { style: S.settings },
               h('summary', { style: S.settingsSummary }, '来源与存储设置'),
               h(Section, {
                 title: '会话来源',
-                desc: '添加本机会话目录、Alma / OpenCode / Antigravity 数据库或 Git 同步库',
+                desc: '添加本机会话目录、数据库文件或 Git 同步库',
                 body: h(
                   'div',
                   null,
@@ -1232,7 +1458,7 @@ window.__ModuleLoader__.load({
                   }),
                   h(AddRow, {
                     value: newSource,
-                    placeholder: '填写会话目录、Alma / OpenCode / Antigravity 数据库或同步库路径',
+                    placeholder: '填写会话目录、数据库文件或同步库路径',
                     busy: blocked,
                     onChange: setNewSource,
                     onAdd: addSource,
@@ -1250,7 +1476,7 @@ window.__ModuleLoader__.load({
 
               h(Section, {
                 title: '保存根目录',
-                desc: '分别保存到 work / study；首个目录为主要位置',
+                desc: '分别保存到 work / study / projects；首个目录为主要位置',
                 body: h(
                   'div',
                   null,
@@ -1290,6 +1516,7 @@ window.__ModuleLoader__.load({
       toolbar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '0 0 20px' },
       filters: { display: 'inline-flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', minWidth: 0 },
       tabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 9, background: C.layer2 },
+      projectTabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 9, background: C.layer2, maxWidth: '100%', flexWrap: 'wrap' },
       navGroup: { display: 'inline-flex', alignItems: 'center', gap: 4 },
       dateText: { fontSize: 14, fontWeight: 500, color: C.text, letterSpacing: '-0.01em' },
       weekday: { fontSize: 12, color: C.dim },

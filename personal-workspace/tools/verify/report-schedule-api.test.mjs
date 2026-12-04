@@ -63,7 +63,7 @@ test('real config and status routes isolate task settings and reject invalid cro
     assert.equal(saved.schedules.study.monthly.enabled,true)
     assert.equal(saved.schedules.work.daily.cron,'15 20 * * *')
     assert.equal(saved.schedules.study.weekly.enabled,false)
-    assert.equal(saved.version,9)
+    assert.equal(saved.version,10)
     const weekly=await request('/report/generate',{scope:'work',period:'weekly',key:'2026-W44'})
     assert.equal(weekly.body.error,'no-daily','Summaries should require daily reports rather than active session sources')
     const anchor = Date.parse('2026-11-11T12:00:00+08:00')

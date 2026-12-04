@@ -392,7 +392,7 @@ test('review collection includes configured sources outside report project scope
   let pulls = 0
   const turn = { requests: [{ text: '讨论如何表达需求' }], results: [], errors: [] }
   const collect = runInNewContext(code + '\ncollectSessions', {
-    baseName: value => value.split('/').at(-1), projectNameKey: value => value.toLowerCase(),
+    baseName: value => value.split('/').at(-1), projectKeyOfName: value => value.trim().toLowerCase(),
     matchProject: () => ({ matched: false }),
     collectCodexRange: async () => ({ sessions: [{ id: 'c1', source: 'codex', cwd: '/unconfigured-project', turns: [turn] }], files: 1 }),
     collectClaudeRange: async () => ({ sessions: [] }),

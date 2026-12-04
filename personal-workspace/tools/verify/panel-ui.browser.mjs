@@ -81,6 +81,12 @@ const reportProjects = [
   { id: 'p2', name: '项目乙', scope: 'study', paths: ['D:\\WorkingSet\\项目乙'] },
 ]
 let reportProjectRoots = {}
+let reportProjectPaths = []
+const reportProjectSchedules = new Map()
+const reportGenerateAllPosts = []
+const projectNameOfPath = path => path.split(/[\\/]/).filter(Boolean).pop() || path
+const projectScheduleFor = path => reportProjectSchedules.get(path) || { enabled: false, cron: '0 1 * * 1' }
+const reportProjectTextFor = project => '# 项目周报\n\n**项目：** ' + project.name + '  \n**周报周期：** 2026 年 11 月 16 日—11 月 20 日  \n**提交时间：** 2026 年 11 月 20 日 17:00  \n\n## 一、本周工作与进展\n\n### ' + project.name + '：完成登录联调\n\n1. 完成登录接口联调。\n2. 补齐管理员权限校验。\n'
 const reportConfigPosts = []
 let reviewSchedule = { enabled: false, cron: '0 20 * * 0', period: 'weekly', nextRunAt: null }
 let reviewResults = []
@@ -199,28 +205,72 @@ await page.route('**/report/**', async route => {
     }
     return reply(route, { json: { ok: true, items: reportAnnotations, draftSha: 'mock' } })
   }
+  if (url.pathname === '/report/generate-all') {
+    const body = route.request().postDataJSON()
+    reportGenerateAllPosts.push(body)
+    const key = body.key || '2026-10-26'
+    const results = reportProjectPaths.map(entry => {
+      entry.hasReport = true
+      return { project: { path: entry.path, name: entry.name, sourceName: entry.sourceName }, ok: true, name: 'draft.md' }
+    })
+    return reply(route, { json: { ok: true, key, generated: results.length, failed: 0, results } })
+  }
+  if (url.pathname === '/report/generate' && scope === 'project') {
+    const body = route.request().postDataJSON()
+    const entry = reportProjectPaths.find(item => item.path === body.project)
+    if (entry) entry.hasReport = true
+    return reply(route, { json: { ok: true, scope: 'project', period: 'weekly', key: body.key || '2026-10-26' } })
+  }
   if (url.pathname === '/report/config') {
     const body = route.request().postDataJSON()
     reportConfigPosts.push(body)
     if (failReportConfig) return reply(route, { json: { ok: false, message: '模拟项目保存失败，请重试' } })
     if (body.projectRoots) reportProjectRoots = { ...reportProjectRoots, ...body.projectRoots }
+    if (body.projectReports) {
+      const existing = new Map(reportProjectPaths.map(item => [item.path, item]))
+      reportProjectPaths = body.projectReports.map(row => {
+        const path = typeof row === 'string' ? row : row.path
+        const previous = existing.get(path)
+        const name = (row && typeof row === 'object' && row.name) || previous?.name || projectNameOfPath(path)
+        return { path, name, sourceName: projectNameOfPath(path), hasReport: Boolean(previous?.hasReport) }
+      })
+    }
     const patch = body.schedule
-    if (patch) reportSchedules[patch.scope + ':' + patch.period] = { ...patch, nextRunAt: patch.enabled ? now + 600_000 : null }
+    if (patch && patch.scope === 'project') {
+      const current = projectScheduleFor(patch.project)
+      reportProjectSchedules.set(patch.project, {
+        enabled: patch.enabled === undefined ? current.enabled : patch.enabled,
+        cron: patch.cron || current.cron,
+      })
+    } else if (patch) {
+      reportSchedules[patch.scope + ':' + patch.period] = { ...patch, nextRunAt: patch.enabled ? now + 600_000 : null }
+    }
     return reply(route, { json: { ok: true } })
   }
-  const task = reportSchedules[scope + ':' + period] || { enabled: false, cron: '30 19 * * *' }
+  const currentProject = scope === 'project' ? reportProjectPaths.find(item => item.path === url.searchParams.get('project')) || null : null
+  const projectSchedule = projectScheduleFor(currentProject?.path || '')
+  const task = scope === 'project'
+    ? { ...projectSchedule, nextRunAt: projectSchedule.enabled ? now + 600_000 : null }
+    : reportSchedules[scope + ':' + period] || { enabled: false, cron: '30 19 * * *' }
   const currentKey = { daily: '2026-11-01', weekly: '2026-10-26', monthly: '2026-11' }[period]
   const key = url.searchParams.get('key') || currentKey
   const isCurrent = key === currentKey
-  await reply(route, { json: { ok: true, scope, period, key, isCurrent, hasReport: true, sha: 'mock',
+  const hasReport = scope === 'project' ? Boolean(currentProject?.hasReport) : true
+  const projectText = currentProject && currentProject.hasReport ? reportProjectTextFor(currentProject) : null
+  await reply(route, { json: { ok: true, scope, period, key, isCurrent, hasReport, sha: 'mock', project: currentProject ? { path: currentProject.path, name: currentProject.name, sourceName: currentProject.sourceName } : null,
     annotations: scope === 'study' && studyAnnotations ? studyAnnotations : reportAnnotations,
     prevKey: { daily: '2026-10-31', weekly: '2026-10-19', monthly: '2026-10' }[period], nextKey: isCurrent ? null : currentKey,
-    shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: [{ at: now }], text: revisionText || '# 2026年11月1日 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
-    filePath: 'D:\\Reports\\' + scope + '\\' + period + '\\' + key + '\\draft.md',
+    shortLabel: { text: key, weekday: period === 'daily' ? '星期日' : null }, drafts: hasReport ? [{ at: now }] : [], text: scope === 'project' ? projectText : revisionText || '# 2026年11月1日 工作日报\n## 今天做了什么\n- 完成项目功能\n## 进行中\n- 验证界面',
+    filePath: scope === 'project'
+      ? (currentProject ? 'D:\\Reports\\projects\\' + currentProject.name + '\\weekly\\' + key + '\\draft.md' : null)
+      : 'D:\\Reports\\' + scope + '\\' + period + '\\' + key + '\\draft.md',
     config: { schedule: task, schedules: { work: { daily: reportSchedules['work:daily'] || task }, study: { daily: reportSchedules['study:daily'] || task } },
       projects: reportProjects, projectRoots: reportProjectRoots,
+      projectReports: reportProjectPaths.map(item => ({ ...item, readable: true })),
       sources: [{ id: 'dsh', kind: 'dsh', builtin: true, readable: true }, { id: 'sync', kind: 'sync', path: 'D:\\SessionArchive', readable: true }, { id: 'workbuddy', kind: 'workbuddy', path: 'D:\\WorkBuddy', enabled: false, readable: true }], outputs: [{ path: 'D:\\Reports', primary: true, readable: true }] },
-    meta: { stats: { sessions: 3, errors: 0 }, counts: { dsh: 1, codex: 2 }, durationMs: 1200 },
+    meta: scope === 'project'
+      ? (hasReport ? { dailies: { used: ['2026-11-16', '2026-11-18'], absent: [], missing: [] }, durationMs: 800 } : null)
+      : { stats: { sessions: 3, errors: 0 }, counts: { dsh: 1, codex: 2 }, durationMs: 1200 },
   } })
 })
 await page.route('**/evolution/**', async route => {
@@ -418,7 +468,7 @@ try {
     await page.locator('.pw-rep-doc').waitFor()
     assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
     assert.equal(await page.locator('.pw-rep-preview').evaluate(node => node.scrollHeight <= node.clientHeight + 1), true, 'document has no nested scroll')
-    assert.equal(await page.locator('.pw-report-toolbar .pw-rep-scope').count(), 2, 'scope tabs live in the toolbar')
+    assert.equal(await page.locator('.pw-report-toolbar .pw-rep-scope').count(), 3, 'scope tabs live in the toolbar')
     assert.equal(await page.locator('.pw-report-toolbar .pw-rep-tab').count(), 3, 'period tabs live in the toolbar')
     assert.ok((await page.locator('.pw-report-toolbar').boundingBox()).height < 76, 'toolbar is a single row')
     assert.equal(await page.getByText('完成项目功能', { exact: true }).count(), 1)
@@ -524,6 +574,123 @@ try {
     assert.equal(await study.getByRole('textbox', { name: '填写项目目录路径' }).inputValue(), '')
     assert.equal(await study.getByText(syncPath, { exact: true }).count(), 0)
     assert.equal(await source.getByText(syncPath, { exact: true }).count(), 1)
+  })
+  await check('project space keeps one weekly document per project and uses mapped names', async () => {
+    reportProjectPaths = []
+    reportProjectSchedules.clear()
+    reportGenerateAllPosts.length = 0
+    await page.setViewportSize({ width: 1200, height: 980 })
+    await mount('session-sync')
+    await mount('daily-report')
+    await page.waitForFunction(() => {
+      const button = document.querySelector('header button')
+      return button && !button.disabled
+    })
+    await page.getByRole('button', { name: '项目', exact: true }).click()
+    await page.getByRole('textbox', { name: '填写项目目录路径' }).waitFor()
+    assert.equal(await page.getByText('尚未添加路径', { exact: true }).count(), 0, 'empty project list has no placeholder line')
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: join(output, 'report-project-empty-1200.png') })
+    const periodGroup = page.getByRole('group', { name: '报告周期', exact: true })
+    assert.equal(await periodGroup.count(), 1, 'project space shows only the weekly period')
+    assert.equal(await periodGroup.innerText(), '周报')
+    assert.equal(await periodGroup.getByText('日报', { exact: true }).count(), 0)
+    assert.equal(await periodGroup.getByText('月报', { exact: true }).count(), 0)
+    const scopeBox = await page.locator('.pw-rep-scope[data-on="1"]').boundingBox()
+    const periodBox = await page.locator('.pw-rep-period-static').boundingBox()
+    assert.ok(Math.abs(scopeBox.y + scopeBox.height / 2 - (periodBox.y + periodBox.height / 2)) <= 1, 'weekly tag stays on the toolbar baseline')
+    assert.equal(await page.getByRole('group', { name: '项目', exact: true }).count(), 0, 'no empty project picker group')
+
+    const section = page.locator('.pw-panel-section').filter({ has: page.getByRole('heading', { name: '项目', exact: true }) })
+    const pathInput = section.getByRole('textbox', { name: '填写项目目录路径' })
+    const nameInput = section.getByRole('textbox', { name: '项目名称' })
+    assert.ok((await nameInput.boundingBox()).width >= 240, 'project name field leaves enough room for a Chinese name')
+    await pathInput.fill('D:\\WorkingSet\\项目甲')
+    await nameInput.fill('漏损智能体')
+    await section.getByRole('button', { name: '添加', exact: true }).click()
+    await page.getByRole('heading', { name: '项目周报 · 漏损智能体', exact: true }).waitFor()
+    await page.waitForFunction(() => {
+      const button = document.querySelector('header button')
+      return button && !button.disabled
+    })
+    await page.waitForTimeout(250)
+    assert.equal(await page.locator('header button').innerText(), '立即生成')
+    assert.equal(await section.getByText('未生成', { exact: true }).count(), 1)
+    assert.equal(await section.getByText('D:\\WorkingSet\\项目甲', { exact: true }).count(), 1)
+    assert.equal(await page.locator('.pw-rep-project-tab').filter({ hasText: '漏损智能体' }).count(), 1)
+    const primaryBackground = await page.locator('header button').evaluate(node => getComputedStyle(node).backgroundColor)
+    const activeBackground = await page.locator('.pw-rep-project-tab[data-on="1"]').evaluate(node => getComputedStyle(node).backgroundColor)
+    assert.equal(activeBackground, primaryBackground, 'current project uses the primary action color')
+    assert.equal(await page.locator('.pw-rep-project-tab').filter({ hasText: '当前' }).count(), 0)
+    assert.equal(await section.locator('[data-current="1"]').getByText('漏损智能体', { exact: true }).count(), 1)
+    assert.equal(await page.locator('.pw-report-file').count(), 0)
+
+    await pathInput.fill('D:\\WorkingSet\\项目乙')
+    await nameInput.fill('报告工具')
+    await section.getByRole('button', { name: '添加', exact: true }).click()
+    await page.getByRole('heading', { name: '项目周报 · 报告工具', exact: true }).waitFor()
+    await page.waitForTimeout(250)
+    assert.equal(await page.locator('.pw-rep-project-tab').count(), 2)
+    assert.equal(await page.locator('.pw-rep-project-tab[data-on="1"]').count(), 1)
+    assert.equal(await page.locator('.pw-rep-project-tab[data-on="1"]').evaluate(node => getComputedStyle(node).backgroundColor), primaryBackground)
+    assert.equal(await section.getByText('未生成', { exact: true }).count(), 2)
+    assert.equal(await page.locator('.pw-rep-project-tab').filter({ hasText: '当前' }).count(), 0)
+    assert.equal(await section.locator('[data-current="1"]').getByText('报告工具', { exact: true }).count(), 1)
+    assert.deepEqual(reportConfigPosts.at(-1).projectReports.map(row => [row.name, row.path]), [
+      ['漏损智能体', 'D:\\WorkingSet\\项目甲'],
+      ['报告工具', 'D:\\WorkingSet\\项目乙'],
+    ])
+
+    await page.getByRole('button', { name: '生成本周全部', exact: true }).click()
+    await page.getByText('已生成 2 份项目周报', { exact: true }).waitFor()
+    assert.equal(await section.getByText('已生成', { exact: true }).count(), 2)
+    assert.equal(reportGenerateAllPosts.length, 1)
+    assert.equal(reportGenerateAllPosts[0].key, '2026-10-26')
+    await page.getByText('报告工具：完成登录联调', { exact: true }).waitFor()
+    assert.equal(await page.locator('.pw-report-file').innerText(), 'D:\\Reports\\projects\\报告工具\\weekly\\2026-10-26\\draft.md')
+
+    await page.getByRole('button', { name: '漏损智能体', exact: true }).click()
+    await page.getByRole('heading', { name: '项目周报 · 漏损智能体', exact: true }).waitFor()
+    await page.getByText('漏损智能体：完成登录联调', { exact: true }).waitFor()
+    assert.equal(await section.locator('[data-current="1"]').getByText('漏损智能体', { exact: true }).count(), 1)
+    assert.equal(await page.locator('.pw-report-file').innerText(), 'D:\\Reports\\projects\\漏损智能体\\weekly\\2026-10-26\\draft.md')
+    assert.equal(await section.getByText('已生成', { exact: true }).count(), 2)
+
+    await page.getByRole('button', { name: '整篇批注', exact: true }).click()
+    await page.getByLabel('整篇批注内容').fill('项目周报也要能批注')
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.getByText('项目周报也要能批注', { exact: true }).waitFor()
+    assert.equal(annotationPosts.at(-1).scope, 'project')
+    assert.equal(annotationPosts.at(-1).project, 'D:\\WorkingSet\\项目甲')
+    await page.getByRole('switch', { name: '定时任务', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'true')
+    assert.equal(reportConfigPosts.at(-1).schedule.scope, 'project')
+    assert.equal(reportConfigPosts.at(-1).schedule.project, 'D:\\WorkingSet\\项目甲')
+    await page.waitForFunction(() => {
+      const button = document.querySelector('header button')
+      return button && !button.disabled
+    })
+    await page.waitForTimeout(250)
+    for (const width of [1200, 440]) {
+      await page.setViewportSize({ width, height: 980 })
+      await page.locator('.pw-rep').evaluate(node => { node.scrollTop = 0 })
+      await page.waitForTimeout(80)
+      await page.screenshot({ path: join(output, 'report-project-weekly-' + width + '.png') })
+      assert.equal(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true)
+    }
+    await page.setViewportSize({ width: 1200, height: 980 })
+    await section.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(output, 'report-project-list-1200.png') })
+    await section.getByRole('button', { name: '移除 漏损智能体', exact: true }).click()
+    await page.getByRole('heading', { name: '项目周报 · 报告工具', exact: true }).waitFor()
+    await section.getByRole('button', { name: '移除 报告工具', exact: true }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.pw-rep-project-tab').length === 0)
+    assert.equal(await page.getByText('尚未添加路径', { exact: true }).count(), 0, 'empty project list has no placeholder line')
+    assert.deepEqual(reportConfigPosts.at(-1).projectReports, [])
+    assert.equal(await page.locator('.pw-rep-project-tab').count(), 0)
+    reportAnnotations = []
+    annotationPosts.length = 0
+    reportProjectSchedules.clear()
   })
   await check('empty annotations fit beside a short report without scrollbars', async () => {
     reportAnnotations = []
