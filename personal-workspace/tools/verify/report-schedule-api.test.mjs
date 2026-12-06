@@ -10,7 +10,7 @@ test('real config and status routes isolate task settings and reject invalid cro
   const dir = await mkdtemp(join(tmpdir(), 'dsh-report-cron-test-'))
   try {
     const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
-    for (const file of ['index.js','interaction-review.js','project-scope.js','report-schedule.js','codex-source.js','claude-source.js','alma-source.js', 'opencode-source.js','antigravity-source.js','sync-source.js','sync-git.js']) await copyFile(join(source,file),join(dir,file))
+    for (const file of ['index.js','interaction-review.js','project-scope.js','ref-docs.js','report-schedule.js','codex-source.js','claude-source.js','alma-source.js', 'opencode-source.js','antigravity-source.js','sync-source.js','sync-git.js']) await copyFile(join(source,file),join(dir,file))
     await writeFile(join(dir,'package.json'), '{"type":"module"}')
     await mkdir(join(dir,'.report'))
     const blockedSource = join(dir, 'not-a-directory')
@@ -73,7 +73,9 @@ test('real config and status routes isolate task settings and reject invalid cro
       const daily = await request('/report/status?scope=study&period=daily&key=2026-11-11')
       assert.equal(daily.body.shortLabel.weekday, '周三')
       const weekly = await request('/report/status?scope=study&period=weekly&key=2026-W46')
-      assert.deepEqual(weekly.body.range, { start: Date.parse('2026-11-09T00:00:00+08:00'), end: Date.parse('2026-11-14T00:00:00+08:00') })
+      assert.deepEqual(weekly.body.range, { start: Date.parse('2026-11-09T00:00:00+08:00'), end: Date.parse('2026-11-16T00:00:00+08:00') })
+      const workWeeklyStatus = await request('/report/status?scope=work&period=weekly&key=2026-W46')
+      assert.deepEqual(workWeeklyStatus.body.range, { start: Date.parse('2026-11-09T00:00:00+08:00'), end: Date.parse('2026-11-14T00:00:00+08:00') })
       const monthly = await request('/report/status?scope=study&period=monthly&key=2026-11')
       assert.deepEqual(monthly.body.range, { start: Date.parse('2026-11-01T00:00:00+08:00'), end: Date.parse('2026-12-01T00:00:00+08:00') })
       for (const day of ['2026-11-08', '2026-11-09', '2026-11-14']) {
@@ -82,10 +84,19 @@ test('real config and status routes isolate task settings and reject invalid cro
         await writeFile(join(folder, 'draft.md'), '# 学习日报\n### 项目：本期事项\n1. 完成任务。\n')
         if (day === '2026-11-09') await writeFile(join(folder, 'meta.json'), JSON.stringify({ sourceErrors: [{ message: '测试读取失败' }] }))
       }
+      for (const day of ['2026-11-08', '2026-11-09']) {
+        const folder = join(dir, 'reports', 'work', 'daily', day)
+        await mkdir(folder, { recursive: true })
+        await writeFile(join(folder, 'draft.md'), '# 工作日报\n### 项目：本期事项\n1. 完成工作。\n')
+      }
       const span = await request('/report/generate',{scope:'study',period:'weekly',key:'2026-W46'})
       assert.equal(span.body.ok, true, JSON.stringify(span.body))
       assert.deepEqual(span.body.meta.dailies, { used: ['2026-11-09'], missing: ['2026-11-10', '2026-11-11'] })
       assert.match(span.body.meta.sourceErrors[0].message, /11-09/)
+      const workSpan = await request('/report/generate',{scope:'work',period:'weekly',key:'2026-W46'})
+      assert.equal(workSpan.body.ok, true, JSON.stringify(workSpan.body))
+      assert.deepEqual(workSpan.body.meta.dailies, { used: ['2026-11-08', '2026-11-09'], missing: ['2026-11-10', '2026-11-11'] })
+      assert.match(workSpan.body.text, /^\*\*周报周期：\*\* 2026 年 11 月 9 日—11 月 13 日 {2}$/m)
       const month = await request('/report/generate',{scope:'study',period:'monthly',key:'2026-11'})
       assert.deepEqual(month.body.meta.dailies.used, ['2026-11-08', '2026-11-09'])
       assert.ok(month.body.meta.dailies.missing.every(day => day <= '2026-11-11'))

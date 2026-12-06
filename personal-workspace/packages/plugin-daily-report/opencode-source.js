@@ -23,6 +23,15 @@ function clip(text, max) {
   return value.length > max ? value.slice(0, max) + '…' : value
 }
 
+function clipHeadTail(text, max) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim()
+  if (value.length <= max) return value
+  if (max < 40) return value.slice(0, max) + '…'
+  const head = Math.floor(max * 0.4)
+  const tail = max - head - 3
+  return value.slice(0, head).trimEnd() + ' … ' + value.slice(value.length - tail).trimStart()
+}
+
 function msOf(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value)
@@ -118,7 +127,7 @@ function buildTurns(rows, partsByMessage, window) {
       const content = Array.isArray(data.content) ? data.content : []
       const text = textOfContent(content)
       if (text) {
-        current.results.push({ text: clip(text, 600), seq: row.id || null })
+        current.results.push({ text: clipHeadTail(text, 600), seq: row.id || null })
         lastAt = at
       }
       for (const part of content) {

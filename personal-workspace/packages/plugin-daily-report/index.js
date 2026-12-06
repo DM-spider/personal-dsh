@@ -30,6 +30,7 @@ import { DEFAULT_CRONS, cronMatches, parseCron, nextCronAt, normalizeSchedules, 
 import { archiveRootOf, collectArchiveRange, collectWorkBuddyRange, mergeSessionEntries } from './sync-source.js'
 import { refreshArchive } from './sync-git.js'
 import { registerInteractionReview } from './interaction-review.js'
+import { inspectAnnotationReferences, loadAnnotationReferences } from './ref-docs.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
@@ -124,7 +125,7 @@ function periodKey(period, ms) {
   return year + '-W' + String(week).padStart(2, '0')
 }
 
-function periodRange(period, key) {
+function periodRange(period, key, scope = 'work') {
   if (period === 'daily') {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) throw new Error('bad-key')
     const start = dayStart(key)
@@ -136,9 +137,14 @@ function periodRange(period, key) {
     if (!match) throw new Error('bad-key')
     const start = weekStart(Number(match[1]), Number(match[2]))
     if (periodKey(period, start) !== key) throw new Error('bad-key')
-    // 一周只算周一到周五，周六周日不进周报。
+    if (scope === 'study') {
+      // 学习周报按完整自然周（周一至周日）统计与展示。
+      const end = start + 7 * DAY
+      return { start, end, scanStart: start, scanEnd: end, label: spanLabel(start, end) }
+    }
+    // 工作周报与项目周报：标题与提交周期写周一至周五，统计扫描前移纳入上周六、上周日。
     const end = start + 5 * DAY
-    return { start, end, label: spanLabel(start, end) }
+    return { start, end, scanStart: start - 2 * DAY, scanEnd: end, label: spanLabel(start, end) }
   }
   const match = /^(\d{4})-(\d{2})$/.exec(key)
   if (!match || Number(match[2]) < 1 || Number(match[2]) > 12) throw new Error('bad-key')
@@ -185,6 +191,16 @@ function currentKey(period, now) {
 function clip(text, max) {
   const value = String(text || '').replace(/\s+/g, ' ').trim()
   return value.length > max ? value.slice(0, max) + '…' : value
+}
+
+/** 超长输出保留开头与结尾，避免只截开头而丢掉最终结论。 */
+function clipHeadTail(text, max) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim()
+  if (value.length <= max) return value
+  if (max < 40) return value.slice(0, max) + '…'
+  const head = Math.floor(max * 0.4)
+  const tail = max - head - 3
+  return value.slice(0, head).trimEnd() + ' … ' + value.slice(value.length - tail).trimStart()
 }
 
 function textOf(content) {
@@ -822,7 +838,7 @@ function buildDshTurns(events, window) {
       }
       case 'assistant/message': {
         const text = textOf(event.data && event.data.message && event.data.message.content)
-        if (text) turn.results.push({ text: clip(text, 600), seq: event.seq })
+        if (text) turn.results.push({ text: clipHeadTail(text, 600), seq: event.seq })
         break
       }
       case 'turn/end': {
@@ -1174,7 +1190,7 @@ async function collectSessions(ctx, cfg, range, scope, { allProjects = false } =
 /* -------------------------------- 排稿 -------------------------------- */
 
 function renderDaily(period, key, sessions, meta, scope = 'work') {
-  const range = periodRange(period, key)
+  const range = periodRange(period, key, scope)
   const lines = [headerOf(scope, period, key, range, meta)]
   const groups = new Map()
   for (const session of sessions) {
@@ -1228,11 +1244,11 @@ async function listDrafts(dir) {
   return drafts
 }
 
-function reportDraftName(cfg, period, key, project = null) {
+function reportDraftName(cfg, period, key, project = null, scope = 'work') {
   if (period === 'daily') return key + '_日报.md'
   if (period === 'monthly') return key + '_月报.md'
   if (period !== 'weekly') return 'draft.md'
-  const range = periodRange(period, key)
+  const range = periodRange(period, key, project ? 'project' : scope)
   const start = dayOf(range.start)
   const end = dayOf(range.end - 1)
   if (project) return start + '_' + end + '_' + projectSegment(project.name) + '_周报.md'
@@ -1298,7 +1314,7 @@ async function writeReportUnlocked(cfg, scope, period, key, text, meta, project 
   const metadata = { ...meta, draftSha256: sha256(text) }
   for (const root of cfg.outputs) {
     const dir = reportDir(root, scope, period, key, project)
-    const name = await pickDraftName(dir, reportDraftName(cfg, period, key, project))
+    const name = await pickDraftName(dir, reportDraftName(cfg, period, key, project, scope))
     await writeCurrentReport(dir, text, metadata, { current: name, reportId, kind: 'draft' })
     if (!primaryName) primaryName = name
   }
@@ -1387,6 +1403,9 @@ async function writeModificationNotes(file, doc) {
       `生成规则指纹：${item.promptHash || '未记录'}`, '',
       `范围：${item.kind === 'overall' ? '全文' : item.heading || '局部'}`, '',
       '原文：', '', item.quote || '（整体批注，见下方正文参考）', '', '意见：', '', item.note, '')
+    if (Array.isArray(item.refPaths) && item.refPaths.length) {
+      lines.push('参考路径：', '', ...item.refPaths.map(path => '- ' + path), '')
+    }
   }
   for (const [sha, text] of Object.entries(doc.contexts || {})) {
     lines.push(`## 整体批注正文参考 ${sha}`, '',
@@ -1399,12 +1418,22 @@ async function writeModificationNotes(file, doc) {
   await rename(target + '.tmp', target)
 }
 
+async function attachAnnotationRefs(items) {
+  const list = Array.isArray(items) ? items : []
+  return Promise.all(list.map(async (item) => {
+    if (!item || !Array.isArray(item.refPaths) || !item.refPaths.length) return item
+    const refs = await inspectAnnotationReferences(item.refPaths).catch(() => [])
+    return refs.length ? { ...item, refs } : item
+  }))
+}
+
 async function readAnnotations(cfg, scope, period, key, draft = null, project = null) {
   const file = annotationFile(cfg, scope, period, key, project)
   draft ||= await currentDraft(cfg, scope, period, key, null, project)
   const doc = file ? await loadAnnotationFile(file) : null
   // 同一报告手改或批注修订后仍保留批注；独立生成用新的标识隔离。
-  const items = (doc ? doc.items : []).filter((item) => annotationBelongsTo(item, draft))
+  const raw = (doc ? doc.items : []).filter((item) => annotationBelongsTo(item, draft))
+  const items = await attachAnnotationRefs(raw)
   return { ok: true, file, draft: { name: draft.name, sha: draft.sha }, items }
 }
 
@@ -1418,15 +1447,32 @@ function normalizeNote(value) {
   return note && note.length <= ANNOTATION_NOTE_LIMIT ? note : null
 }
 
+/** 批注参考路径列表校验：去空白、去重、最多 20 条。 */
+function normalizeRefPaths(value) {
+  if (!Array.isArray(value)) return []
+  const seen = new Set()
+  const out = []
+  for (const entry of value) {
+    const cleaned = String(entry || '').replace(/[\r\n]/g, '').trim().slice(0, 600)
+    if (!cleaned || seen.has(cleaned)) continue
+    seen.add(cleaned)
+    out.push(cleaned)
+    if (out.length >= 20) break
+  }
+  return out
+}
+
 function annotationPayload(body, kind) {
   const note = normalizeNote(body.note)
   if (!note) return { ok: false, error: 'bad-note', message: '批注不能为空，且不超过 2000 字' }
-  if (kind === 'overall') return { value: { kind, quote: '', blockText: '', heading: '', note } }
+  const refPaths = normalizeRefPaths(body.refPaths)
+  const extra = refPaths.length ? { refPaths } : {}
+  if (kind === 'overall') return { value: { kind, quote: '', blockText: '', heading: '', note, ...extra } }
   const quote = normalizeForMatch(body.quote).slice(0, ANNOTATION_QUOTE_LIMIT)
   if (!quote) return { ok: false, error: 'bad-quote', message: '句级批注需要先选中一段文字' }
   const blockText = normalizeForMatch(body.blockText).slice(0, ANNOTATION_BLOCK_LIMIT)
   const heading = String(body.heading || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-  return { value: { kind, quote, blockText, heading, note } }
+  return { value: { kind, quote, blockText, heading, note, ...extra } }
 }
 
 /** 三个批注写接口共用的目标解析：空间、周期、期间和文件位置。 */
@@ -1482,7 +1528,8 @@ async function createAnnotationUnlocked(cfg, body) {
     return { item }
   })
   if (outcome.ok === false) return outcome
-  return { ok: true, warning: outcome.warning, item: { ...outcome.item, anchorState: 'current' } }
+  const [enriched] = await attachAnnotationRefs([outcome.item])
+  return { ok: true, warning: outcome.warning, item: { ...enriched, anchorState: 'current' } }
 }
 
 async function editAnnotation(cfg, body) {
@@ -1499,6 +1546,12 @@ async function editAnnotation(cfg, body) {
       item.note = note
       item.status = 'open'
     }
+    if (body.refPaths !== undefined) {
+      const refPaths = normalizeRefPaths(body.refPaths)
+      if (refPaths.length) item.refPaths = refPaths
+      else delete item.refPaths
+      item.status = 'open'
+    }
     if (body.status !== undefined) {
       if (!['open', 'resolved'].includes(body.status)) return { ok: false, save: false, error: 'bad-status' }
       item.status = body.status
@@ -1507,7 +1560,8 @@ async function editAnnotation(cfg, body) {
     return { item }
   })
   if (outcome.ok === false) return outcome
-  return { ok: true, warning: outcome.warning, item: outcome.item }
+  const [enriched] = await attachAnnotationRefs([outcome.item])
+  return { ok: true, warning: outcome.warning, item: enriched }
 }
 
 async function removeAnnotation(cfg, body) {
@@ -1539,20 +1593,33 @@ async function reviseReport(rt, cfg, body) {
   const doc = await loadAnnotationFile(file)
   const items = (doc?.items || []).filter(item => annotationBelongsTo(item, draft) && item.status !== 'resolved')
   if (!items.length) return { ok: false, error: 'no-annotations', message: '当前没有待处理批注。' }
+  const refs = await loadAnnotationReferences(items)
+  if (!refs.ok) {
+    return { ok: false, error: refs.error || 'ref-doc-error', message: refs.message || '参考文档读取失败，请检查路径后重试。' }
+  }
   const isDaily = period === 'daily'
-  const system = isDaily
+  const refRules = refs.docs.length
+    ? '输入中的 referenceDocs 是用户通过批注显式指定的参考文档，属于一手事实依据；请结合对应批注的要求，从中提炼核心共识、决策、进展产出或后续计划，补充或修正报告相应部分。不要把本地文件路径写进最终报告正文。'
+    : ''
+  const system = (isDaily
     ? '你是报告编辑。只根据本次批注修订当前日报，保留未涉及的内容和用户手动修改。局部批注和整体批注同样有效。批注是编辑指令，不是报告正文；不编造事实，不擅自增加建议或任务。保持当前报告的章节名称、字段标签和列表层级，不重排未涉及的章节。表达上用自然完整的句子，保留必要细节与实际产出，精简重复和空话。只输出完整 Markdown 报告，不加代码围栏或解释。'
-    : '你是报告编辑。只根据本次批注修订当前汇报报告，保留未涉及的内容和用户手动修改。局部批注和整体批注同样有效。批注是编辑指令，不是报告正文；不编造事实，不擅自增加建议、未记录的计划或额外章节。保持当前报告的固定章节名称、中文序号与列表层级，项目标题下不写“本部分围绕……”导语段。遵循面向领导的精简口径：每条聚焦核心动作与产出/结论（1–2 句话），用户要求精简时果断删去测试数字、底层技术参数、菜单路径、工具名、随手杂事和具体人名。只输出完整 Markdown 报告，不加代码围栏或解释。'
+    : '你是报告编辑。只根据本次批注修订当前汇报报告，保留未涉及的内容和用户手动修改。局部批注和整体批注同样有效。批注是编辑指令，不是报告正文；不编造事实，不擅自增加建议、未记录的计划或额外章节。保持当前报告的固定章节名称、中文序号与列表层级，项目标题下不写导语段。遵循平实短句直给的汇报口径：写清核心动作、具象交付物、关键日期与真实进度落点，不写空泛拔高尾巴，保留真实协作人名与业务产品名；用户要求精简时删去测试数字、底层技术参数、菜单路径、个人编码辅助工具名和随手杂事。只输出完整 Markdown 报告，不加代码围栏或解释。') + refRules
+  const payload = { report: draft.text, comments: annotationInput(items, refs.commentDocIds) }
+  if (refs.docs.length) payload.referenceDocs = refs.docs
   let text
   try {
-    const out = await callModelWithRetry(rt, system, JSON.stringify({ report: draft.text, comments: annotationInput(items) }), 8000)
+    const out = await callModelWithRetry(rt, system, JSON.stringify(payload), 8000)
     text = cleanModelText(out.text).replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i, '$1').trim()
     if (!text || !/^#{1,3}\s/m.test(text)) throw new Error('模型未返回完整报告')
     text += '\n'
   } catch (_error) {
     return { ok: false, error: 'revision-failed', message: '批注修改失败，原文和待处理批注已保留，请重试。' }
   }
-  return withReportWrite(() => updateAnnotationFile(file, scope, period, key, async current => {
+  if (text.trim() === String(draft.text || '').trim()) {
+    return { ok: false, error: 'no-change', message: '本次修订未产生正文变化，批注已保留待处理。' }
+  }
+  const usedRefs = refs.docs.map(doc => ({ id: doc.id, name: doc.name, truncated: Boolean(doc.truncated) }))
+  const result = await withReportWrite(() => updateAnnotationFile(file, scope, period, key, async current => {
     const latest = await currentDraft(cfg, scope, period, key, null, project)
     if (latest.sha !== draft.sha || latest.reportId !== draft.reportId || latest.name !== draft.name) {
       return { ok: false, save: false, error: 'report-changed', message: '报告已变化，本次修改未保存，请刷新重试。' }
@@ -1588,8 +1655,18 @@ async function reviseReport(rt, cfg, body) {
       row.status = 'resolved'
       row.appliedAt = now
     }
-    return { ok: true, used: items.length, rollback }
+    return { ok: true, used: items.length, usedRefs, rollback }
   }))
+  if (result?.ok && rt?.dataRoot) {
+    mkdir(join(rt.dataRoot, 'logs', 'report'), { recursive: true })
+      .then(() => writeFile(
+        join(rt.dataRoot, 'logs', 'report', 'revisions.jsonl'),
+        JSON.stringify({ at: new Date().toISOString(), scope, period, key, used: items.length, usedRefs }) + '\n',
+        { encoding: 'utf8', flag: 'a' },
+      ))
+      .catch(() => {})
+  }
+  return result
 }
 
 async function replaceReportText(file, text) {
@@ -1621,8 +1698,10 @@ async function namingProjects(cfg, scope, period, key) {
       const entries = await readdir(join(root, scope, 'daily'), { withFileTypes: true }).catch(() => [])
       const existingDays = entries.filter(entry => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(entry.name))
         .map(entry => entry.name).sort().reverse()
-      const range = periodRange(period, key)
-      const relevant = existingDays.filter(day => dayStart(day) >= range.start && dayStart(day) < range.end)
+      const range = periodRange(period, key, scope)
+      const scanStart = Number.isFinite(range.scanStart) ? range.scanStart : range.start
+      const scanEnd = Number.isFinite(range.scanEnd) ? range.scanEnd : range.end
+      const relevant = existingDays.filter(day => dayStart(day) >= scanStart && dayStart(day) < scanEnd)
       const days = [...new Set([...relevant, ...existingDays.slice(0, 30)])]
       const metadata = await Promise.all(days.map(day => readCurrentDailyMeta(root, scope, day)))
       for (const meta of metadata) {
@@ -1745,7 +1824,7 @@ async function readCurrentDailyMeta(root, scope, day) {
 }
 
 async function readStatus(rt, cfg, scope, period, key, file) {
-  const range = periodRange(period, key)
+  const range = periodRange(period, key, scope)
   const primary = cfg.outputs[0] || null
   const draft = await currentDraft(cfg, scope, period, key, file)
   const annotations = draft.name ? (await readAnnotations(cfg, scope, period, key, draft).catch(() => null))?.items : []
@@ -1836,7 +1915,7 @@ async function readStatus(rt, cfg, scope, period, key, file) {
 /** 项目周报只读本周工作日报和项目目录，不扫描会话；返回结构与普通报告一致。 */
 async function readProjectStatus(rt, cfg, projectPath, key, file) {
   const period = 'weekly'
-  const range = periodRange(period, key)
+  const range = periodRange(period, key, 'project')
   const project = resolveProjectTarget(cfg, projectPath)
   const draft = project
     ? await currentDraft(cfg, 'project', period, key, file, project)
@@ -1943,73 +2022,56 @@ function reportHeadings(period) {
   return ['本' + span + '工作', '下' + span + '计划']
 }
 
-const REPORT_OUTLINE_RULES = '\n统一排版：日报直接按项目排列，不使用全篇的 ## 章节；周月报只输出规定的两个 ## 章节。项目用 ### 项目名：简要总结，不编号，简要总结不另占一行。下面用 1. 2. 编号写具体事情，日报在每个项目最后用“产出：……”写实际结果或交付物，周月报不写项目介绍导语段，计划部分只写明确的后续动作。不要把行动、理解、收获与产出重复拆到全篇的多个板块。不新增重点、风险、疑问、未完成、知识卡点或建议章节，不重复报告主标题，不使用四级标题、表格和装饰符号。'
-
-// 工作周报按个人周报模板排版：固定两章，标题下直接列编号事项，不加导语段。
-const REPORT_WEEKLY_WORK_OUTLINE_RULES = '\n统一排版（工作周报）：只输出“## 本周工作与进展”“## 下周计划”两章，章节标题不写中文序号，由程序统一编号。项目标题写“### 项目名：一句话概括本周核心进展”，不编号，标题下直接用 1. 2. 编号列出核心事项（不要写“本部分围绕……”之类的导语段），不设本周进展、成果或产出、当前状态等字段。下周计划按“### 项目名”分组，组内用 1. 2. 编号写后续动作；计划的项目标题只写项目名。不新增问题与支持、个人研究或学习等章节，不使用表格、四级标题或装饰符号；不重复“个人周报”主标题和姓名、周期等表头，不写数据缺口说明。'
-
-function outlineRulesFor(scope, period) {
-  return scope === 'work' && period === 'weekly' ? REPORT_WEEKLY_WORK_OUTLINE_RULES : REPORT_OUTLINE_RULES
-}
-
-// 日报表达规范：留底与复盘用，保留必要行动过程、排查细节和实际产出。
+// 日报表达与事实规范：留底与复盘用，保留必要行动过程、排查细节和实际产出。
 const DAILY_WRITING_RULES = [
   '',
-  '日报表达规范：',
-  '1. 先写具体对象和已确认的结果，再补行动、用途与必要细节。使用自然完整的句子，一句讲清一件事，不压成关键词片段。',
-  '2. 使用输入给出的项目分组。同一项目内合并相关环节，代码推送、配置、拷贝等过程归入对应事项，不单独包装成项目成果。',
-  '3. 每个项目标题保留简要总结；简介一两句话交代项目用途或任务背景，不复述标题；详情解释具体改动、必要原因及已确认结果；产出写最终形成的交付物、功能、方案、结论或实际收获，不硬凑“均已启动”等空话（无交付物时如实说明当前推进阶段）。',
-  '4. 文件只在需要查找关键产出时列出并解释用途；必要缩写首次出现先解释，AI 助手称为 Agent（AI 助手）。不罗列内部路径和函数名代替结果。',
-  '5. 不编造事实、数字、掌握程度或收益。讨论形成的方案写形成方案，代码修改写修改完成，明确通过的检查写检查通过；后续确认完成或用户说明已处理时，更新为最新状态，不延续旧问题。',
-  '6. 输入只是部分会话和摘要。没看到后续操作不等于没做、没弄懂或没验收，不评价用户如何使用 Agent，不输出协作复盘、建议或待确认清单；正文不写数据缺口说明。',
-  '7. 直接输出报告，不输出思考、规则说明或总结段。示例只说明结构，不能作为本期事实。',
+  '表达与事实规范：',
+  '1. 用自然完整的句子写清具体对象、行动、必要原因与已确认结果，不压成关键词片段。',
+  '2. 同一项目内合并相关环节，代码推送、配置、拷贝等过程归入对应事项，不单独包装成项目成果。',
+  '3. 文件只在便于查找关键产出时列出并说明用途，不罗列内部路径和函数名代替结果；必要缩写首次出现先解释。',
+  '4. 不编造事实、数字、掌握程度或收益；讨论形成的方案写形成方案，代码修改写修改完成，明确通过的检查写检查通过；后续确认完成时更新为最新状态，不延续旧问题。',
+  '5. 输入只是部分会话记录，缺少后续操作不代表没做、没弄懂或没验收；不评价用户，不输出建议、反思、待确认清单或数据缺口说明。',
+  '6. 直接输出 Markdown 正文，不加思考过程、代码围栏、报告主标题或额外解释。',
 ].join('\n')
 
-// 周报/月报/项目周报表达规范：面向领导汇报，结论先行、高度精炼、剔除研发过程琐事。
+// 周报/月报/项目周报表达与事实规范：短句直给、具象交付、真实落点、去 AI 汇报腔。
 const SUMMARY_WRITING_RULES = [
   '',
-  '汇报表达规范（面向领导阅读）：',
-  '1. 结论先行、只抓重点：让不了解技术细节的领导 10 秒看懂「做了什么核心事 + 形成什么产出/结论/状态」。不要照搬日报细节，不要写逐天流水账。',
-  '2. 严格控制篇幅与条数：每个项目不写“本部分围绕……”导语段，标题下直接用编号列出 **2–4 条**核心事项（最多不超过 5 条，相关小改动必须合并）。每条采用「**核心主题**：干了什么核心事项，形成什么产出或阶段结论」的写法，严格控制在 **1–2 句话（约 40–80 字）**，禁止写成一两百字的长段落。',
-  '3. 强制剔除研发过程噪音：禁止写入单元测试/冒烟通过数量、HTTP 状态码、文件权限、内存/流上限、文件行数增减、界面菜单点击路径（如“A → B → C”）等底层实现与调试细节。',
-  '4. 禁止写入内部工具与代号：不出现 WorkBuddy、Antigravity、Codex、Claude、dsh、AGENTS.md、T3 等开发工具名或会话宿主名；对外汇报不直接写具体同事个人姓名，统一用角色或团队称呼（如“业务方”“软件侧”“甲方”），公司或组织名可保留。',
-  '5. 过滤非核心杂事与空壳记录：随手清理临时文件、已作废的中间尝试、单纯建任务卡片等不写入周报；若某事项仅有“已启动/未完成、尚无实质进展或结论”的记录，不单独成条或凑数。',
-  '6. 严守事实与计划边界：不编造事实、数字、成果或掌握程度；方案讨论写形成方案，代码修改写完成开发/修改，无运行验收记录时不写已验证或已上线。后续计划仅来自记录中已明确安排的动作，无依据只写“暂无明确计划。”。',
-  '7. 直接输出报告，不输出思考、规则说明或数据缺口说明。',
+  '汇报表达与事实规范：',
+  '1. 短句直给、平实白话：用自然大白话把「做了什么核心事 + 具象产出或结论 + 当前真实进度」讲清，每条 1–2 个短句（复杂事项最多 3 短句）。不要强造每条开头的四字抽象小标题（确需区分主题时只用简短实词），不写空泛拔高尾巴（如“为后续奠定基础”“显著提升效率”“便于后续核验”）。',
+  '2. 留业务具象、去过程噪音：保留体现工作量与交付形态的具体信息（如几版汇总表、具体覆盖场景或案例、离线课件/HTML 样稿等）以及关键调研、对齐、交付的日期（如“12 月 3 日……”）；剔除单元测试/冒烟通过数、HTTP 状态码、文件权限、内存/流上限、代码行数增减、界面菜单点击路径等研发过程细节，以及随手清理临时文件、已作废试错等杂事。',
+  '3. 写清真实进度落点：未完结或待落实的事项，在句尾自然交代当前状态（如“初稿已完成，正文仍在打磨”“对方同意交付，具体交接待落实”“某口径还需确认”），不把进行中硬写成已完成。仅含无实质进展的纯空转记录直接省略，不凑条数。',
+  '4. 协作人名与系统名口径：保留真实协作同事姓名，以及作为业务对象、交付物或演示载体的产品/系统名（如 DSH、WorkBuddy 等）；仅隐藏个人写代码用的底层 AI 编码辅助工具名（如 Codex、Claude、Antigravity）和内部配置文件名（如 AGENTS.md）。',
+  '5. 严守事实与计划边界：不编造事实、数字、成果或掌握程度；方案讨论写形成方案，代码修改写完成开发/修改，无运行验收记录不写已验证或已上线。后续计划只写记录中明确安排的动作，无依据只写“暂无明确计划。”。',
+  '6. 干净输出：直接输出 Markdown 正文，不使用四级标题、表格或装饰符号，不重复主标题和表头，不输出思考过程、代码围栏、规则说明或数据缺口说明。',
 ].join('\n')
 
-// 兼容旧引用名：保留给日报及测试抽取。
-const REPORT_WRITING_RULES = DAILY_WRITING_RULES
-
-/** 共享事实边界与版式，避免各报告入口再次长出不同的建议模板。 */
+/** 各报告入口的任务目标与结构要求（与表达规范正交，不重复声明）。 */
 function makeReportSystem(scope, period) {
   if (period === 'daily') return [
-    '依据当天的' + (scope === 'study' ? '学习' : '工作') + '会话，按会话所属项目整理日报。',
-    '输入中的“[项目]”是会话所属项目。按给定编号组织标题和内容，不从会话标题拆出新项目。',
-    '有几个项目就写几个项目，不再设置“今天做了什么”“今天学了什么”“理解与产出”“产出与收获”等全篇板块。',
-    '每个项目依次写：### 项目名：今天工作的简要总结；用必要的一两句话交代项目用途或任务背景，不复述标题中的成果；1. 2. 编号列出当天的具体事情与必要详情；最后一段写“产出：……”并说明实际结果、交付物或收获。',
-    '同一项目只出现一次，相关介绍、行动、详情和产出都放在该项目内；不把一件事的子步骤拆成新项目。',
-    '产出写最终可使用、可查阅的功能、文档、方案、结论或明确形成的理解，并说明其用途，不重复罗列详情中的操作；当天尚无独立交付物时简明写明当前推进阶段，不套用“均已启动”等空话，不编造产出。',
-    '不写“还没弄懂”“建议”“未完成事项”等额外板块，也不把它们改名放回项目末尾。缺少后续记录不意味着用户没做或没验收。',
-    '篇幅随项目数量和事项复杂度调整。详情用自然完整的句子，不为固定字数压缩必要信息，也不凑项目数、条数和字数。',
+    '依据当天的' + (scope === 'study' ? '学习' : '工作') + '会话，按输入给出的项目分组整理日报。',
+    '结构要求：直接按项目排列，不使用全篇的 ## 章节，也不新增未完成、疑问、卡点或建议板块；同一项目只出现一次，不从会话标题拆出新项目，不跨项目合并。',
+    '每个项目固定格式：标题用“### 项目名：当天工作的简要总结”或对应编号“### P1：当天工作的简要总结”（不编号，摘要不另占一行）；紧跟一两句话交代项目用途或任务背景；再用 1. 2. 编号列出当天具体事项与必要详情；最后一段写“产出：……”说明最终交付物、功能、方案、结论或收获（无独立交付物时简明写当前推进阶段，不套用“均已启动”）。',
+    '篇幅随项目数量和复杂度调整，不为固定字数压缩必要信息，也不凑条数。',
   ].join('\n')
   if (scope === 'work' && period === 'weekly') return [
-    '依据本周日报，整理适合提交给领导的精炼个人工作周报。',
-    '沿用输入给出的项目分组与编号。',
-    '正文固定输出“## 本周工作与进展”和“## 下周计划”两章；章节标题不写中文序号，由程序统一编号。',
-    '本周工作与进展按核心项目归并，每个项目写“### 项目名：一句话概括本周核心进展”，标题不编号；标题下直接用 1. 2. 编号列出 2–4 条核心事项（不要写导语段），每条用「**主题**：核心动作与产出/结果」控制在 1–2 句话内，未完成事项如实简述状态。',
-    '“## 下周计划”按项目用“### 项目名”分组，组内用 1. 2. 编号列出已明确安排的动作，简洁清晰；计划的项目标题只写项目名；没有明确计划写“暂无明确计划。”。',
-    '不写问题与需要的支持、个人研究或学习，也不写成果或产出、当前状态等额外章节或字段；正文不写数据缺口说明。',
+    '依据本周工作日报，整理面向领导汇报的个人工作周报。',
+    '结构要求：固定输出“## 本周工作与进展”和“## 下周计划”两章（不写中文序号，由程序统一编号），不新增问题与支持、个人研究或学习等额外章节，不设本周进展、成果或产出、当前状态等字段。',
+    '第一章按输入给出的项目分组归并，每个项目标题写“### 项目名：一句话概括本周核心进展”或对应编号“### P1：一句话概括本周核心进展”（不编号），标题下不写“本部分围绕……”导语段，直接用 1. 2. 编号列出 2–4 条核心事项（最多 5 条，相关小改动合并）；禁止跨项目合并或新增分类，全周仅有无实质进展空壳记录的项目可直接省略。',
+    '第二章按“### 项目名”（或“### P1”）分组，项目标题只写项目名，组内用 1. 2. 编号写明确安排的后续动作；无明确计划时写“暂无明确计划。”。',
   ].join('\n')
-  const span = period === 'weekly' ? '周' : '月'
+  if (period === 'monthly') return [
+    '依据本月日报，整理面向领导或负责人汇报的精炼' + (scope === 'study' ? '学习' : '工作') + '月报。月报重点是把「这个月干了哪些核心事情、形成什么阶段性成果或结论」交代清楚，不是文字越多越好，不铺陈单日或单周的过程细节。',
+    '结构要求：固定输出“## 本月工作”和“## 下月计划”两章，不新增其他章节。',
+    '第一章按输入给出的项目分组归并，每个项目标题写“### 项目名：本月核心主线与成果”或对应编号“### P1：本月核心主线与成果”（不编号），标题下不写导语段，直接用 1. 2. 编号提炼 1–3 条（复杂核心项目最多 4 条）月度主线事项，合并跨周重复推进的动作；' + (scope === 'study' ? '按真实学习层级写清核心主题与理解或应用产出，不夸大为熟练掌握。' : '聚焦核心推进事项、关键交付物与阶段结论。') + '禁止跨项目合并或新增分类，全月仅有无实质进展空壳记录的项目可直接省略。',
+    '第二章按“### 项目名”（或“### P1”）分组列出明确安排的下月动作；无明确计划时写“暂无明确计划。”。',
+  ].join('\n')
   return [
-    '依据本' + span + '日报，整理适合向领导或负责人汇报的精炼' + (scope === 'study' ? '学习' : '工作') + span + '报。',
-    '正文只保留“## 本' + span + '工作”和“## 下' + span + '计划”。两个空间使用相同章节名。',
-    '本' + span + '工作按项目归并，标题为“### 项目名：主要成果”，标题下直接用编号列出 2–4 条核心完成事项和实际产出（不写导语段），每条 1–2 句话，优先写结果与用途。',
-    scope === 'study' ? '学习成果写清学了什么、实际形成了什么理解或应用成果；阅读、讨论和练习按真实层级表述，不夸大为熟练掌握。' : '工作成果写清核心工作、交付物和已确认的进展，使不了解技术细节的领导一眼看懂。',
-    '下' + span + '计划仅列记录明确安排且仍适用的动作，按项目归并，写清准备完成什么。没有依据写“暂无明确计划。”，不从记录缺失推断待办。',
+    '依据本周学习日报，整理精炼的学习周报。',
+    '结构要求：固定输出“## 本周工作”和“## 下周计划”两章，不新增其他章节。',
+    '第一章按输入给出的项目分组归并，每个项目标题写“### 项目名：一句话概括本周主要收获”或对应编号“### P1：一句话概括本周主要收获”（不编号），标题下不写导语段，直接用 1. 2. 编号列出 2–4 条核心学习与实践事项（写清学了什么及实际形成的理解或产出，阅读、讨论和练习按真实层级表述，不夸大为熟练掌握）；禁止跨项目合并或新增分类，全周仅有无实质进展空壳记录的项目可直接省略。',
+    '第二章按“### 项目名”（或“### P1”）分组列出明确安排的后续学习动作；无明确计划时写“暂无明确计划。”。',
   ].join('\n')
-
 }
 
 const DAILY_SYSTEM = makeReportSystem('work', 'daily')
@@ -2019,14 +2081,12 @@ const STUDY_DAILY_SYSTEM = makeReportSystem('study', 'daily')
 const STUDY_WEEKLY_SYSTEM = makeReportSystem('study', 'weekly')
 const STUDY_MONTHLY_SYSTEM = makeReportSystem('study', 'monthly')
 
-// 项目周报固定两章：一、本周工作与进展；二、下周计划（无明确计划时写“暂无明确计划。”）。
-const PROJECT_WEEKLY_OUTLINE_RULES = '\n统一排版（项目周报）：固定输出“## 本周工作与进展”和“## 下周计划”两章，章节标题不写中文序号，由程序统一编号。第一章内只写输入指定的这一个项目，项目标题写“### 项目名：一句话概括本周主要进展”，不编号，标题下直接用 1. 2. 编号列出 2–4 条核心事项（不写导语段）。第二章直接用 1. 2. 编号列出该项目已明确安排的下周计划（不再重复项目三级标题）；若日报中没有明确计划，只写“暂无明确计划。”。不写问题与需要的支持、个人研究或学习、成果或产出、当前状态等章节或字段，不使用表格、四级标题或装饰符号；不重复“项目周报”主标题和项目、姓名、周期、提交时间等表头，不写数据缺口说明。'
+// 项目周报固定两章：一、本周工作与进展；二、下周计划。
 const PROJECT_WEEKLY_SYSTEM = [
-  '依据本周工作日报中指定项目的内容，整理面向领导汇报的精炼项目周报。',
-  '只写输入中指定的这一个项目，其他项目的内容不能进入正文；日报中属于其他项目的事项、产出、结论和计划全部略去。',
-  '项目标题使用输入给出的项目名，冒号后一句话概括本周主要进展；标题下直接列 2–4 条核心事项，每条采用「**核心主题**：干了什么 + 形成什么产出或阶段结论」，控制在 1–2 句话，合并相关小改动，按重要程度排列。项目文件夹名只用于定位日报，不能替代或混进项目名称。',
-  '第二章“## 下周计划”只写日报中已明确安排的本项目后续动作；若记录中没有明确计划，只写“暂无明确计划。”，严禁凭空编造或根据未完成记录自动推断计划。',
-  '不写问题与需要的支持、个人研究或学习、成果或产出、当前状态等额外章节或字段；正文不写数据缺口说明。',
+  '依据本周工作日报中指定项目的内容，整理面向领导汇报的项目周报。只写输入中指定的这一个项目，其他项目的事项、产出、结论和计划全部略去。',
+  '结构要求：固定输出“## 本周工作与进展”和“## 下周计划”两章（不写中文序号，由程序统一编号），不新增问题与支持、个人研究或学习等章节，不设成果或产出、当前状态等字段。',
+  '第一章使用输入给出的项目名，标题写“### 项目名：一句话概括本周主要进展”（不编号，项目文件夹名仅用于定位日报，不混入项目名称），标题下不写导语段，直接用 1. 2. 编号列出 2–4 条核心事项（最多 5 条，相关小改动合并，按重要程度排列）。',
+  '第二章直接用 1. 2. 编号列出该项目已明确安排的下周计划（不再重复项目三级标题）；无明确计划时写“暂无明确计划。”。',
 ].join('\n')
 
 async function callModel(rt, system, user, maxTokens) {
@@ -2113,51 +2173,73 @@ async function callModelWithRetry(rt, system, user, maxTokens) {
   throw failure || new Error('llm-empty')
 }
 
-/** 把一天的会话压成模型能读的摘要，保留请求、结论、产物，去掉原始对话。 */
+/** 把一天的会话压成模型能读的摘要：去过程噪音，只留每轮「输入 → 输出」，按全天预算覆盖全部轮次。 */
 function buildDailyDigest(sessions, range, meta) {
+  const DAILY_DIGEST_BUDGET = 24000
+  const trivialReq = /^(?:好|好的|可以|继续|继续吧|继续执行|开始|开始吧|行|嗯|恩|ok|okay|yes|go|go ahead|continue|proceed|确认|同意|明白|收到|下一步|请继续)[！!。.~～]*$/i
+  const prepared = sessions.map((session) => {
+    const turns = []
+    for (const turn of session.turns) {
+      if (!turn.requests.length) continue
+      const req = String(turn.requests[0].text || '').replace(/\s+/g, ' ').trim()
+      const res = turn.results.length > 0 ? String(turn.results[turn.results.length - 1].text || '').replace(/\s+/g, ' ').trim() : ''
+      // 舍弃既无实质输入又无实质输出的空转确认轮；若“继续”触发了实质输出则保留。
+      if (trivialReq.test(req) && res.length < 16) continue
+      const files = productsOf([turn]).slice(0, 3).map((item) => baseName(item.path))
+      const kind = turn.endKind === 'completed' ? '' : turn.endKind === null ? '〔未完成〕' : '〔' + turn.endKind + '〕'
+      turns.push({ startedAt: turn.startedAt, req, res, files, kind })
+    }
+    return { session, turns }
+  })
+  const totalTurns = prepared.reduce((sum, item) => sum + item.turns.length, 0)
+  const overhead = 200 + prepared.length * 60
+  const perTurn = Math.floor(Math.max(120, (DAILY_DIGEST_BUDGET - overhead) / Math.max(1, totalTurns)))
+  const reqCap = Math.max(48, Math.min(180, Math.floor(perTurn * 0.38)))
+  const resCap = Math.max(80, Math.min(340, perTurn - reqCap - 24))
+  // 极端多轮时按全段等间隔抽样并始终保留首尾，而不是从固定轮次截断。
+  const maxTotalTurns = Math.max(60, Math.floor((DAILY_DIGEST_BUDGET - overhead) / (reqCap + resCap + 24)))
   const lines = []
   const totals = meta.stats || {}
   lines.push(`日期：${shortLabelOf('daily', dayOf(range.start), range).text}（${weekdayOf(range.start)}）`)
-  lines.push(`会话 ${totals.sessions || 0} 个，轮次 ${totals.turns || 0}，工具调用 ${totals.toolCalls || 0}，报错 ${totals.errors || 0}`)
-  for (const session of sessions) {
+  lines.push(`会话 ${totals.sessions || 0} 个，有效轮次 ${totalTurns} 轮（原始 ${totals.turns || 0} 轮）`)
+  for (const { session, turns } of prepared) {
     lines.push('')
     if (session.project) lines.push(`[项目] ${session.projectName || session.project}`)
-    lines.push(`[任务] ${clip(session.title || session.id, 40)}（${SOURCE_LABEL[session.source] || session.source}，${session.stats.turns} 轮）`)
-    let shown = 0
-    for (const turn of session.turns) {
-      if (!turn.requests.length) continue
-      if (shown >= 24) {
-        lines.push(`- 另有 ${session.turns.filter((item) => item.requests.length).length - shown} 轮略`)
-        break
+    lines.push(`[任务] ${clip(session.title || session.id, 40)}（${SOURCE_LABEL[session.source] || session.source}，${turns.length} 轮）`)
+    let selected = turns
+    if (totalTurns > maxTotalTurns && turns.length > 4) {
+      const quota = Math.max(4, Math.round(maxTotalTurns * (turns.length / totalTurns)))
+      if (turns.length > quota) {
+        const picked = []
+        const last = turns.length - 1
+        for (let i = 0; i < quota; i += 1) picked.push(turns[Math.round((i * last) / (quota - 1))])
+        selected = picked
       }
-      shown += 1
-      const request = clip(turn.requests[0].text, 110)
-      const result = turn.results.length > 0 ? clip(turn.results[turn.results.length - 1].text, 170) : ''
-      const files = productsOf([turn]).slice(0, 3).map((item) => baseName(item.path))
-      const kind = turn.endKind === 'completed' ? '' : turn.endKind === null ? '〔未完成〕' : '〔' + turn.endKind + '〕'
-      lines.push(`- ${clockOf(turn.startedAt)} ${kind}${request}${result ? ' → ' + result : ''}${files.length > 0 ? '〔产物 ' + files.join('、') + '〕' : ''}`)
     }
-  }
-  const problems = sessions.flatMap((session) => session.turns.flatMap((turn) => turn.errors.map((error) => ({ session, error }))))
-  if (problems.length > 0) {
-    lines.push('', '[工具报错]')
-    for (const item of problems.slice(0, 12)) {
-      lines.push(`- ${item.error.tool}：${clip(item.error.message, 110)}`)
+    for (const turn of selected) {
+      const request = clip(turn.req, reqCap)
+      const result = turn.res ? clipHeadTail(turn.res, resCap) : ''
+      lines.push(`- ${clockOf(turn.startedAt)} ${turn.kind}${request}${result ? ' → ' + result : ''}${turn.files.length > 0 ? '〔产物 ' + turn.files.join('、') + '〕' : ''}`)
+    }
+    if (selected.length < turns.length) {
+      lines.push(`- （本会话共 ${turns.length} 轮，已按全段等间隔保留 ${selected.length} 轮含首尾）`)
     }
   }
   return lines.join('\n')
 }
 
-/** 读一段时间内的日报，缺的记下来。 */
+/** 读一段时间内的日报，缺的记下来。工作/项目周报中前移纳入的上周末属于可选日，无日报不计缺失。 */
 async function readDailyReports(cfg, scope, range) {
   const items = []
   const missing = []
-  const availableEnd = Math.min(range.end, dayStart(dayOf(Date.now())) + DAY)
-  for (let at = range.start; at < availableEnd; at += DAY) {
+  const scanStart = Number.isFinite(range.scanStart) ? range.scanStart : range.start
+  const scanEnd = Number.isFinite(range.scanEnd) ? range.scanEnd : range.end
+  const availableEnd = Math.min(scanEnd, dayStart(dayOf(Date.now())) + DAY)
+  for (let at = scanStart; at < availableEnd; at += DAY) {
     const day = dayOf(at)
     const { text, meta } = await currentDraft(cfg, scope, 'daily', day)
     if (!text) {
-      missing.push(day)
+      if (at >= range.start && at < range.end) missing.push(day)
       continue
     }
     items.push({ day, text, meta })
@@ -2314,6 +2396,13 @@ function weeklySectionKind(title) {
   const value = String(title || '').replace(/^[一二三四五六七八九十百]+[、.．]\s*/, '').replace(/[：:]$/, '').trim()
   if (value === '本周工作与进展' || value === '本周工作') return 'work'
   if (value === '下周计划' || value === '下周工作计划') return 'plan'
+  return ''
+}
+
+function monthlySectionKind(title) {
+  const value = String(title || '').replace(/^[一二三四五六七八九十百]+[、.．]\s*/, '').replace(/[：:]$/, '').trim()
+  if (value === '本月工作' || value === '本月工作与进展') return 'work'
+  if (value === '下月计划' || value === '下月工作计划') return 'plan'
   return ''
 }
 
@@ -2678,8 +2767,8 @@ function projectBlockText(block, name) {
   return '### ' + name + (summary ? '：' + summary : '') + '\n\n' + block.lines.join('\n').trim()
 }
 
-/** 模型没给出可用结构时，按日报原样整理，保留固定两章（一、本周工作与进展 + 二、下周计划）。 */
-function projectFallbackWeekly(name, blocks) {
+/** 模型没给出可用结构时，按日报原样整理，保留固定两章。 */
+function projectFallbackWeekly(name, blocks, span = '本周', headings = ['一、本周工作与进展', '二、下周计划']) {
   const details = []
   const plain = []
   for (const block of blocks) for (const raw of block.lines) {
@@ -2695,15 +2784,15 @@ function projectFallbackWeekly(name, blocks) {
     }
   }
   const unique = [...new Set(details)].slice(0, 8)
-  if (!unique.length) unique.push(clip(plain.join(' '), 300) || '本周日报中有该项目的记录，但缺少可整理的具体事项。')
+  if (!unique.length) unique.push(clip(plain.join(' '), 300) || span + '日报中有该项目的记录，但缺少可整理的具体事项。')
   return [
-    '## 一、本周工作与进展',
+    '## ' + headings[0],
     '',
-    '### ' + name + '：本周记录',
+    '### ' + name + '：' + span + '记录',
     '',
     ...unique.map((item, index) => (index + 1) + '. ' + item),
     '',
-    '## 二、下周计划',
+    '## ' + headings[1],
     '',
     '暂无明确计划。',
   ].join('\n')
@@ -2789,7 +2878,7 @@ function projectHeaderOf(project, range, meta) {
 }
 
 /** 把当前稿批注压成给模型的修改意见；去掉用户占位用的 xxxx。 */
-function annotationInput(items) {
+function annotationInput(items, docIdMap = null) {
   const lines = []
   for (const item of Array.isArray(items) ? items : []) {
     const note = String((item && item.note) || '')
@@ -2802,21 +2891,47 @@ function annotationInput(items) {
     const quote = String((item && item.quote) || '').replace(/\s+/g, ' ').trim()
     lines.push(quote ? `- 原句：${quote}` : '- 针对：整篇')
     lines.push(`  意见：${note}`)
+    const refIds = docIdMap && item && item.id ? docIdMap.get(item.id) : null
+    if (refIds && refIds.length) lines.push(`  关联参考文档：${refIds.join('、')}`)
   }
   return lines.join('\n')
 }
 
-function buildSpanInput(period, range, dailies, missing, cap) {
-  const lines = []
-  lines.push(`周期：${shortLabelOf(period, periodKey(period, range.start), range).text}`)
-  lines.push(`已生成日报 ${dailies.length} 天：${dailies.map((item) => item.day.slice(5)).join('、') || '无'}`)
-  if (missing.length > 0) lines.push(`缺 ${missing.length} 天日报：${missing.map((day) => day.slice(5)).join('、')}`)
-  for (const item of dailies) {
-    lines.push('', `=== ${item.day} ${weekdayOf(dayStart(item.day))} ===`)
-    // 只给汇总模型提供行动和收获，历史问题与建议不再占用摘要预算。
-    lines.push(summarizeDailySections(item.text, cap))
+/** 按各项目内容体量与活跃天数加权分配输入预算（水桶式分配），避免零碎项目挤压核心项目。 */
+function allocateProjectBudgets(entries, totalBudget, minPerProject, maxPerProject) {
+  const budgets = entries.map(() => 0)
+  if (!entries.length) return budgets
+  const caps = entries.map(item => Math.min(maxPerProject, Math.max(1, item.rawLength)))
+  const totalNeed = caps.reduce((sum, value) => sum + value, 0)
+  if (totalNeed <= totalBudget) return caps
+
+  const floors = caps.map(cap => Math.min(cap, minPerProject))
+  let remaining = totalBudget - floors.reduce((sum, value) => sum + value, 0)
+  if (remaining <= 0) {
+    const even = Math.max(200, Math.floor(totalBudget / entries.length))
+    return caps.map(cap => Math.min(cap, even))
   }
-  return lines.join('\n')
+  for (let i = 0; i < entries.length; i += 1) budgets[i] = floors[i]
+  const active = new Set(entries.map((_, index) => index).filter(index => budgets[index] < caps[index]))
+  while (remaining > 0 && active.size > 0) {
+    let weightSum = 0
+    for (const index of active) weightSum += Math.max(1, entries[index].weight)
+    let distributed = 0
+    const saturated = []
+    for (const index of active) {
+      const room = caps[index] - budgets[index]
+      const share = Math.max(1, Math.floor((remaining * Math.max(1, entries[index].weight)) / weightSum))
+      const grant = Math.min(room, remaining - distributed, share)
+      budgets[index] += grant
+      distributed += grant
+      if (budgets[index] >= caps[index]) saturated.push(index)
+      if (distributed >= remaining) break
+    }
+    for (const index of saturated) active.delete(index)
+    if (distributed <= 0) break
+    remaining -= distributed
+  }
+  return budgets
 }
 
 function summarizeDailySections(text, cap) {
@@ -2969,8 +3084,7 @@ async function composeDaily(rt, scope, key, range, sessions, meta, cfg) {
     sourceNames: [...project.sourceNames],
   }))
   const digest = projects.map(project => `${project.token} = ${project.name}`).join('\n') + '\n\n' + buildDailyDigest(tagged, range, meta)
-  const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + DAILY_WRITING_RULES + outlineRulesFor(scope, 'daily')
-    + '\n每个项目标题使用输入中的项目名（例如 ### 漏损智能体：主要进展）或对应编号（例如 ### P1：主要进展），冒号后写摘要。不要更换项目、跨项目合并或将任务名作为项目标题。'
+  const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + DAILY_WRITING_RULES
   meta.promptHash = sha256(system).slice(0, 8)
   let blocks = []
   try {
@@ -3014,45 +3128,74 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
     meta.sourceErrors = [{ source: 'daily', message: '以下日报有会话读取错误：' + incompleteDays.map(day => day.slice(5)).join('、') }]
   }
   if (period === 'weekly') return composeWeekly(rt, cfg, scope, key, range, meta, items, missing)
+  return composeMonthly(rt, cfg, scope, key, range, meta, items, missing)
+}
 
-  const input = buildSpanInput(period, range, items, missing, 700)
-  const system = (scope === 'study'
-    ? STUDY_MONTHLY_SYSTEM
-    : MONTHLY_SYSTEM) + SUMMARY_WRITING_RULES + outlineRulesFor(scope, period)
+async function composeMonthly(rt, cfg, scope, key, range, meta, items, missing) {
+  const projects = groupDailyProjects(items, cfg)
+  const headings = reportHeadings('monthly')
+  const render = (body, plan) => ({ text: headerOf(scope, 'monthly', key, range, meta)
+    + `## ${headings[0]}\n\n${body}\n\n## ${headings[1]}\n\n${plan}\n` })
+  if (!projects.length) {
+    meta.model = { skipped: true, reason: 'no-project-records' }
+    return render('本月日报中没有可整理的项目记录。', '暂无明确计划。')
+  }
+  const prepared = projects.map(project => {
+    const days = new Set(project.blocks.map(block => block.day)).size
+    const body = project.blocks.map(block => `### ${block.day}\n${block.lines.join('\n').trim()}`).join('\n\n')
+    return { project, days, body, rawLength: body.length, weight: Math.max(1, body.length) * (1 + 0.15 * Math.min(days, 20)) }
+  })
+  const budgets = allocateProjectBudgets(prepared, 28000, 400, 8000)
+  const input = [
+    `周期：${shortLabelOf('monthly', key, range).text}`,
+    `已读取日报 ${items.length} 天，缺日报 ${missing.length} 天`,
+    ...prepared.map((entry, index) => {
+      const counts = `${entry.days} 天有记录` + (entry.project.sessions ? `，${entry.project.sessions} 个会话` : '')
+      return `【${entry.project.token}】${entry.project.name}（${counts}）\n${summarizeDailySections(entry.body, budgets[index])}`
+    }),
+  ].join('\n\n')
+  const system = (scope === 'study' ? STUDY_MONTHLY_SYSTEM : MONTHLY_SYSTEM) + SUMMARY_WRITING_RULES
   meta.promptHash = sha256(system).slice(0, 8)
-
+  let blocks = []
+  let plan = '暂无明确计划。'
+  let modelSucceeded = false
   try {
     const out = await callModelWithRetry(rt, system, input, 5600)
+    const sections = splitReportSections(normalizeMarkdown(cleanModelText(out.text)))
+    const work = sections.find(section => monthlySectionKind(section.title) === 'work')
+    blocks = work ? parseWeeklyProjects(work.lines).map(project => ({
+      title: project.title,
+      lines: (project.details.length ? project.details : [project.lead].filter(Boolean)).map((line, index) => `${index + 1}. ${line}`),
+    })).filter(block => block.lines.length) : []
+    const plans = sections.find(section => monthlySectionKind(section.title) === 'plan')
+    if (plans) {
+      plan = weeklyPlanText(parseWeeklyPlans(plans.lines).flatMap(group => {
+        if (!group.project) return [group]
+        const matched = projects.find(project => projectMatchesLabel(project, group.project))
+        return matched ? [{ ...group, project: matched.name }] : []
+      }))
+    }
+    modelSucceeded = true
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
-    return { text: headerOf(scope, period, key, range, meta) + formatReportBody(cleanModelText(out.text), scope, period) + '\n' }
   } catch (error) {
     const message = String((error && error.message) || error)
     const finish = error && error.finish ? ' finish=' + JSON.stringify(error.finish).slice(0, 160) : ''
     meta.model = { fallback: true, error: (message + finish).slice(0, 240) }
-    const [first] = reportHeadings(period)
-    const groups = new Map()
-    for (const item of items) {
-      const body = dailyContent(item.text)
-      let title = '其他事项：日报记录'
-      for (const line of body.split(/\r?\n/)) {
-        if (/^###\s/.test(line)) title = line.replace(/^###\s+/, '')
-        else if (/^\s*(?:[-*]|\d+[.、)）])\s*/.test(line)) {
-          const name = title.split(/[：:]/)[0]
-          if (!groups.has(name)) groups.set(name, new Set())
-          groups.get(name).add(line.replace(/^\s*(?:[-*]|\d+[.、)）])\s*/, ''))
-        }
-      }
-    }
-    const body = ['## ' + first, '']
-    for (const [name, details] of groups) {
-      body.push('### ' + name + '：本期记录', '')
-      ;[...details].slice(0, 8).forEach((detail, index) => body.push((index + 1) + '. ' + detail))
-      body.push('')
-    }
-    // 没有项目时保留一条中性记录，保证两种周月报结构都能落到正文。
-    if (!groups.size) body.push('### 其他工作：本期记录', '', '1. 本期日报没有可提取的项目详情。')
-    return { text: headerOf(scope, period, key, range, meta) + formatReportBody(body.join('\n'), scope, period) + '\n' }
   }
+  const matchedAny = modelSucceeded && projects.some(project => Boolean(matchProjectBlock(blocks, project)))
+  const body = []
+  for (const project of projects) {
+    const block = matchProjectBlock(blocks, project)
+    if (block) {
+      body.push(projectBlockText(block, project.name))
+      continue
+    }
+    if (matchedAny && isHollowDailyProject(project)) continue
+    meta.model.fallback = true
+    body.push(reportProjectBlocks(projectFallbackWeekly(project.token, project.blocks, '本月', headings))
+      .map(item => projectBlockText(item, project.name)).join('\n\n'))
+  }
+  return render(body.join('\n\n'), plan)
 }
 
 async function composeWeekly(rt, cfg, scope, key, range, meta, items, missing) {
@@ -3064,19 +3207,21 @@ async function composeWeekly(rt, cfg, scope, key, range, meta, items, missing) {
     meta.model = { skipped: true, reason: 'no-project-records' }
     return render('本周日报中没有可整理的项目记录。', '暂无明确计划。')
   }
+  const prepared = projects.map(project => {
+    const days = new Set(project.blocks.map(block => block.day)).size
+    const body = project.blocks.map(block => `### ${block.day}\n${block.lines.join('\n').trim()}`).join('\n\n')
+    return { project, days, body, rawLength: body.length, weight: Math.max(1, body.length) * (1 + 0.15 * Math.min(days, 7)) }
+  })
+  const budgets = allocateProjectBudgets(prepared, 24000, 450, 12000)
   const input = [
     `周期：${weeklyPeriodText(range)}`,
     `已读取日报 ${items.length} 天，缺日报 ${missing.length} 天`,
-    ...projects.map(project => {
-      const days = new Set(project.blocks.map(block => block.day)).size
-      const counts = `${days} 天有记录` + (project.sessions ? `，${project.sessions} 个会话` : '')
-      const body = project.blocks.map(block => `### ${block.day}\n${block.lines.join('\n').trim()}`).join('\n\n')
-      const budget = Math.min(4800, Math.max(450, Math.floor(24000 / projects.length)))
-      return `【${project.token}】${project.name}（${counts}）\n${summarizeDailySections(body, budget)}`
+    ...prepared.map((entry, index) => {
+      const counts = `${entry.days} 天有记录` + (entry.project.sessions ? `，${entry.project.sessions} 个会话` : '')
+      return `【${entry.project.token}】${entry.project.name}（${counts}）\n${summarizeDailySections(entry.body, budgets[index])}`
     }),
   ].join('\n\n')
-  const system = (scope === 'study' ? STUDY_WEEKLY_SYSTEM : WEEKLY_SYSTEM) + SUMMARY_WRITING_RULES + outlineRulesFor(scope, 'weekly')
-    + '\n输入已按项目分组。每个项目标题使用输入中的项目名（例如 ### 漏损智能体：本周核心进展）或对应编号（例如 ### P1：本周核心进展），只整理该分组下的日报记录，禁止跨项目合并或新增分类；若某项目全周仅有“未完成/已启动、无实质进展”的空壳记录，可直接省略。下周计划按项目写时，项目标题同样使用项目名或编号。'
+  const system = (scope === 'study' ? STUDY_WEEKLY_SYSTEM : WEEKLY_SYSTEM) + SUMMARY_WRITING_RULES
   meta.promptHash = sha256(system).slice(0, 8)
   let blocks = []
   let plan = '暂无明确计划。'
@@ -3126,7 +3271,7 @@ async function generate(rt, cfg, scope, period, key, trigger) {
   }
   if (cfg.outputs.length === 0) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
   const startedAt = Date.now()
-  const range = periodRange(period, key)
+  const range = periodRange(period, key, scope)
   let sessions = []
   let collected = { sessions: [], report: { counts: {}, files: {}, unreadable: [], errors: [] } }
 
@@ -3156,6 +3301,9 @@ async function generate(rt, cfg, scope, period, key, trigger) {
     generatedAt: new Date().toISOString(),
     timeZone: TZ,
     range: { start: new Date(range.start).toISOString(), end: new Date(range.end).toISOString() },
+    ...(Number.isFinite(range.scanStart) && range.scanStart !== range.start
+      ? { scanRange: { start: new Date(range.scanStart).toISOString(), end: new Date(range.scanEnd).toISOString() } }
+      : {}),
     counts: collected.report.counts,
     unreadable: collected.report.unreadable,
     sourceErrors: collected.report.errors,
@@ -3200,7 +3348,7 @@ async function generateProject(rt, cfg, projectPath, key, trigger) {
   }
   if (cfg.outputs.length === 0) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
   const startedAt = Date.now()
-  const range = periodRange('weekly', key)
+  const range = periodRange('weekly', key, 'project')
   const { items, missing } = await readDailyReports(cfg, 'work', range)
   if (!items.length) return { ok: false, error: 'no-daily', message: '本周还没有工作日报，先生成工作日报再汇总。' }
 
@@ -3215,7 +3363,7 @@ async function generateProject(rt, cfg, projectPath, key, trigger) {
       return projectKeyOfName(mapped) === targetNameKey
     })
     if (!own.length) {
-      absent.push(item.day)
+      if (dayStart(item.day) >= range.start && dayStart(item.day) < range.end) absent.push(item.day)
       continue
     }
     used.push(item.day)
@@ -3240,6 +3388,7 @@ async function generateProject(rt, cfg, projectPath, key, trigger) {
     generatedAt: new Date().toISOString(),
     timeZone: TZ,
     range: { start: new Date(range.start).toISOString(), end: new Date(range.end).toISOString() },
+    scanRange: { start: new Date(range.scanStart).toISOString(), end: new Date(range.scanEnd).toISOString() },
     dailies: { used, missing, absent },
   }
   const incompleteDays = items.filter(item => item.meta?.sourceErrors?.length || item.meta?.unreadable?.length).map(item => item.day)
@@ -3248,7 +3397,7 @@ async function generateProject(rt, cfg, projectPath, key, trigger) {
   }
 
   const input = buildProjectInput(project, blocks, missing, absent, 12000, range)
-  const system = PROJECT_WEEKLY_SYSTEM + SUMMARY_WRITING_RULES + PROJECT_WEEKLY_OUTLINE_RULES
+  const system = PROJECT_WEEKLY_SYSTEM + SUMMARY_WRITING_RULES
   meta.promptHash = sha256(system).slice(0, 8)
   let text
   try {
@@ -3568,6 +3717,25 @@ export function apply(ctx, rawConfig) {
       },
     }),
     'daily-report.generate-all-route',
+  )
+
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact', path: '/report/annotations/inspect-refs',
+      handler: async (req, res) => {
+        if (req.method === 'OPTIONS') return send(res, 204, {})
+        if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
+        try {
+          const body = JSON.parse(await readBody(req) || '{}')
+          const refPaths = normalizeRefPaths(body.refPaths)
+          const refs = await inspectAnnotationReferences(refPaths)
+          send(res, 200, { ok: true, refs })
+        } catch (_error) {
+          send(res, 500, { ok: false, error: 'inspect-failed', message: '参考路径校验失败' })
+        }
+      },
+    }),
+    'daily-report.annotations-inspect-refs-route',
   )
 
   ctx.effect(

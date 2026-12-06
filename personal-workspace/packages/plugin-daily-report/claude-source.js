@@ -20,6 +20,15 @@ function clip(text, max) {
   return value.length > max ? value.slice(0, max) + '…' : value
 }
 
+function clipHeadTail(text, max) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim()
+  if (value.length <= max) return value
+  if (max < 40) return value.slice(0, max) + '…'
+  const head = Math.floor(max * 0.4)
+  const tail = max - head - 3
+  return value.slice(0, head).trimEnd() + ' … ' + value.slice(value.length - tail).trimStart()
+}
+
 function isoToMs(value) {
   const time = Date.parse(String(value || ''))
   return Number.isFinite(time) ? time : null
@@ -116,7 +125,7 @@ function parseSessionText(text, path, window) {
     const turn = ensure(at)
     const body = textOfBlocks(blocks)
     const toolUses = blocks.filter((block) => block && block.type === 'tool_use')
-    if (body) turn.results.push({ text: clip(body, 600), seq: row.uuid || null })
+    if (body) turn.results.push({ text: clipHeadTail(body, 600), seq: row.uuid || null })
     for (const block of toolUses) {
       const name = String(block.name || '')
       const args = block.input && typeof block.input === 'object' ? block.input : {}

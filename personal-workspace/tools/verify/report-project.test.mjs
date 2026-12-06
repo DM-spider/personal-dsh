@@ -11,7 +11,7 @@ test('project weekly reports anchor on a folder and extract only that project fr
   const dir = await mkdtemp(join(tmpdir(), 'dsh-report-project-test-'))
   try {
     const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
-    for (const file of ['index.js', 'interaction-review.js', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'antigravity-source.js', 'sync-source.js', 'sync-git.js']) {
+    for (const file of ['index.js', 'interaction-review.js', 'project-scope.js', 'ref-docs.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'antigravity-source.js', 'sync-source.js', 'sync-git.js']) {
       await copyFile(join(source, file), join(dir, file))
     }
     await writeFile(join(dir, 'package.json'), '{"type":"module"}')
@@ -30,6 +30,7 @@ test('project weekly reports anchor on a folder and extract only that project fr
       await writeFile(join(folder, 'draft.md'), body)
       if (meta) await writeFile(join(folder, 'meta.json'), JSON.stringify(meta))
     }
+    await daily('2026-11-14', '# 2026年11月14日 工作日报\n\n### 项目甲：周末加急修复超时\n\n1. 周末加急修复接口超时并补齐重试。\n\n产出：超时问题已收敛。\n', { projects: { '项目甲': 1 } })
     await daily('2026-11-16', '# 2026年11月16日 工作日报\n\n### 项目甲：完成登录联调\n\n1. 完成登录接口联调，错误码已统一。\n\n产出：登录接口可用于联调。\n\n### 项目乙：整理文档\n\n1. 整理部署文档。\n', { projects: { '项目甲': 2, '项目乙': 1 } })
     await daily('2026-11-17', '# 2026年11月17日 工作日报\n\n### 项目乙：补充部署说明\n\n1. 补充部署步骤。\n')
     await daily('2026-11-18', '# 2026年11月18日 工作日报\n\n### 项目甲：补齐权限校验\n\n1. 补齐管理员权限校验并补充测试。\n\n产出：权限用例通过。\n')
@@ -96,17 +97,19 @@ test('project weekly reports anchor on a folder and extract only that project fr
     const generated = await request('/report/generate', { scope: 'project', project: projectPath, key: '2026-W47' })
     assert.equal(generated.body.ok, true, JSON.stringify(generated.body))
     assert.equal(generated.body.meta.model.fallback, true)
-    assert.deepEqual(generated.body.meta.dailies.used, ['2026-11-16', '2026-11-18', '2026-11-19', '2026-11-20'])
+    assert.deepEqual(generated.body.meta.dailies.used, ['2026-11-14', '2026-11-16', '2026-11-18', '2026-11-19', '2026-11-20'])
     assert.deepEqual(generated.body.meta.dailies.absent, ['2026-11-17'])
     assert.deepEqual(generated.body.meta.dailies.missing, [])
     assert.match(generated.body.text, /^# 项目周报$/m)
     assert.match(generated.body.text, /^\*\*项目：\*\* 漏损智能体 {2}$/m)
+    assert.match(generated.body.text, /^\*\*周报周期：\*\* 2026 年 11 月 16 日—11 月 20 日 {2}$/m)
+    assert.match(generated.body.text, /周末加急修复接口超时/)
     assert.doesNotMatch(generated.body.text, /^\*\*姓名：\*\*/m)
     assert.match(generated.body.text, /^## 一、本周工作与进展$/m)
     assert.match(generated.body.text, /^### 漏损智能体：本周记录$/m)
     assert.match(generated.body.text, /^## 二、下周计划\n\n暂无明确计划。$/m)
     assert.equal(/项目乙|整理部署文档/.test(generated.body.text), false, 'other projects must not leak into the project report')
-    assert.match(generated.body.name, /_漏损智能体_周报\.md$/)
+    assert.match(generated.body.name, /^2026-11-16_2026-11-20_漏损智能体_周报\.md$/)
     assert.deepEqual(generated.body.meta.project, { name: '漏损智能体', sourceName: '项目甲', path: projectPath })
     assert.ok(scans.length === 0, 'project generation reads work dailies instead of scanning sessions')
 

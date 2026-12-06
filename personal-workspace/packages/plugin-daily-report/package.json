@@ -17,6 +17,7 @@
     "codex-source.js",
     "claude-source.js",
     "project-scope.js",
+    "ref-docs.js",
     "report-schedule.js",
     "sync-source.js",
     "sync-git.js",

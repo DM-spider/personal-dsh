@@ -23,12 +23,27 @@ function clip(text, max) {
   return value.length > max ? value.slice(0, max) + '…' : value
 }
 
+function clipHeadTail(text, max) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim()
+  if (value.length <= max) return value
+  if (max < 40) return value.slice(0, max) + '…'
+  const head = Math.floor(max * 0.4)
+  const tail = max - head - 3
+  return value.slice(0, head).trimEnd() + ' … ' + value.slice(value.length - tail).trimStart()
+}
+
 function msOf(value) {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return null
+    if (value === 0) return null
     return value < 1e11 ? value * 1000 : value
   }
-  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return msOf(Number(value))
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const timestamp = BigInt(value.trim())
+    if (timestamp >= 100_000_000_000_000_000n) return Number(timestamp / 1_000_000n)
+    if (timestamp >= 100_000_000_000_000n) return Number(timestamp / 1_000n)
+    return msOf(Number(timestamp))
+  }
   const time = Date.parse(String(value || ''))
   return Number.isFinite(time) ? time : null
 }
@@ -107,7 +122,7 @@ function turnsOf(rows, fallbackAt, window) {
     const seq = String(row.conversation_id || '') + ':' + String(row.chunk_index ?? '')
     if (user) turn.requests.push({ text: clip(user, 500), seq, at })
     if (agent) {
-      turn.results.push({ text: clip(agent, 600), seq })
+      turn.results.push({ text: clipHeadTail(agent, 600), seq })
       turn.endKind = 'completed'
       turn.endedAt = at
     }
@@ -158,7 +173,7 @@ export async function collectAntigravityRange(options) {
   try {
     rows = db.prepare(`
       SELECT conversation_id AS id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview,
-             last_modified_time AS modifiedAt, last_user_input_time AS lastInputAt,
+             CAST(last_modified_time AS TEXT) AS modifiedAt, CAST(last_user_input_time AS TEXT) AS lastInputAt,
              COALESCE(workspace_uris, '') AS workspaceUris, COALESCE(parent_conversation_id, '') AS parentId
       FROM conversation_summaries
     `).all()
@@ -170,7 +185,8 @@ export async function collectAntigravityRange(options) {
   let byConversation = null
   try {
     byConversation = db.prepare(`
-      SELECT conversation_id, chunk_index, user_body, agent_body, last_step_created_at
+      SELECT conversation_id, chunk_index, user_body, agent_body,
+             CAST(last_step_created_at AS TEXT) AS last_step_created_at
       FROM conversations_fts
       WHERE conversation_id = ?
       ORDER BY chunk_index
@@ -192,8 +208,8 @@ export async function collectAntigravityRange(options) {
         let chunks = []
         try {
           chunks = byConversation.all(row.id)
-        } catch (_error) {
-          chunks = []
+        } catch (error) {
+          unreadable.push({ path: file + '#' + row.id, message: '读取 Antigravity 会话正文失败：' + String(error?.message || error).slice(0, 160) })
         }
         turns = turnsOf(chunks, at, window)
       }

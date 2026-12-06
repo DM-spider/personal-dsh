@@ -286,7 +286,7 @@ test('report reads Git archive, preserves work/study project selection and dedup
   assert.equal((await runOnce(uploader)).ok, true)
   const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
   const reportDir = join(dir, 'report-plugin'); await mkdir(join(reportDir, '.report'), { recursive: true })
-  for (const file of ['index.js', 'interaction-review.js', 'package.json', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'antigravity-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
+  for (const file of ['index.js', 'interaction-review.js', 'package.json', 'project-scope.js', 'ref-docs.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'antigravity-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
   await writeFile(join(reportDir, '.report', 'config.json'), JSON.stringify({
     sources: [{ kind: 'dsh', enabled: true }, { kind: 'sync', path: c, enabled: true }], outputs: [join(dir, 'reports')],
     projects: [{ name: '项目甲', path: header.cwd, scope: 'work' }, { name: '项目乙', path: join(projectRoot, '项目乙'), scope: 'study' }], migrated: true, scopesMigrated: true,
@@ -377,7 +377,7 @@ test('reports combine manually mapped Windows and Mac paths under one project na
   await git(a, ['add', '.']); await git(a, ['commit', '-m', 'fixture archives']); await git(a, ['push'])
   const source = fileURLToPath(new URL('../../packages/plugin-daily-report/', import.meta.url))
   const reportDir = join(dir, 'report-plugin'); await mkdir(join(reportDir, '.report'), { recursive: true })
-  for (const file of ['index.js', 'interaction-review.js', 'package.json', 'project-scope.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'antigravity-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
+  for (const file of ['index.js', 'interaction-review.js', 'package.json', 'project-scope.js', 'ref-docs.js', 'report-schedule.js', 'codex-source.js', 'claude-source.js', 'alma-source.js', 'opencode-source.js', 'antigravity-source.js', 'sync-source.js', 'sync-git.js']) await copyFile(join(source, file), join(reportDir, file))
   const projects = [
     { name: '漏损智能体', scope: 'work', paths: ['D:\\WorkingSet\\深水工作\\water-loss-agent', '/Users/remote/shenshui/water-loss-agent'] },
     { name: '学习笔记', scope: 'study', paths: ['D:\\WorkingSet\\学习\\notes'] },

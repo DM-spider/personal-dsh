@@ -22,6 +22,15 @@ function clip(text, max) {
   return value.length > max ? value.slice(0, max) + '…' : value
 }
 
+function clipHeadTail(text, max) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim()
+  if (value.length <= max) return value
+  if (max < 40) return value.slice(0, max) + '…'
+  const head = Math.floor(max * 0.4)
+  const tail = max - head - 3
+  return value.slice(0, head).trimEnd() + ' … ' + value.slice(value.length - tail).trimStart()
+}
+
 function parseJson(value) {
   if (typeof value !== 'string' || !value) return {}
   try {
@@ -145,7 +154,7 @@ async function parseRollout(path, window) {
         if (!cleaned || /^The following is the Codex agent history/i.test(cleaned)) continue
         ensure(at).requests.push({ text: clip(cleaned, 500), seq: row.ordinal, at })
       } else if (role === 'assistant') {
-        if (body) ensure(at).results.push({ text: clip(body, 600), seq: row.ordinal })
+        if (body) ensure(at).results.push({ text: clipHeadTail(body, 600), seq: row.ordinal })
       }
       continue
     }

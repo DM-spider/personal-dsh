@@ -9,9 +9,9 @@ const source = await readFile(new URL('../../packages/plugin-daily-report/index.
 const promptStart = source.indexOf('function reportHeadings(')
 const promptEnd = source.indexOf('async function callModel(', promptStart)
 const prompts = source.slice(promptStart, promptEnd)
-const names = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'formatWeeklyWork', 'weeklySectionKind', 'stripListMarker', 'parseWeeklyProject', 'parseWeeklyProjects', 'weeklyProjectText', 'splitPlanLabel', 'parseWeeklyPlans', 'weeklyPlanText', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'buildSpanInput', 'aggregateDailies', 'cnDateText', 'weeklyPeriodText', 'clockStamp', 'headerOf', 'renderDaily', 'baseName', 'projectKeyOfName', 'reportProjectKey', 'reportProjectName', 'reportProjectBlocks', 'projectBlockHash', 'dailyProjectSections', 'resolveSectionDisplayName', 'groupDailyProjects', 'cleanProjectHeadingLabel', 'projectMatchesLabel', 'matchProjectBlock', 'isHollowDailyProject', 'projectBlockText', 'projectFallbackWeekly', 'composeDaily', 'composeWeekly', 'composeSpan']
+const names = ['clip', 'clipHeadTail', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'formatWeeklyWork', 'weeklySectionKind', 'monthlySectionKind', 'stripListMarker', 'parseWeeklyProject', 'parseWeeklyProjects', 'weeklyProjectText', 'splitPlanLabel', 'parseWeeklyPlans', 'weeklyPlanText', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'allocateProjectBudgets', 'aggregateDailies', 'cnDateText', 'weeklyPeriodText', 'clockStamp', 'headerOf', 'renderDaily', 'baseName', 'projectKeyOfName', 'reportProjectKey', 'reportProjectName', 'reportProjectBlocks', 'projectBlockHash', 'dailyProjectSections', 'resolveSectionDisplayName', 'groupDailyProjects', 'cleanProjectHeadingLabel', 'projectMatchesLabel', 'matchProjectBlock', 'isHollowDailyProject', 'projectBlockText', 'projectFallbackWeekly', 'composeDaily', 'composeWeekly', 'composeMonthly', 'composeSpan']
 const definitions = names.map(name => {
-  const start = source.indexOf((['composeDaily', 'composeWeekly', 'composeSpan'].includes(name) ? 'async ' : '') + `function ${name}(`)
+  const start = source.indexOf((['composeDaily', 'composeWeekly', 'composeMonthly', 'composeSpan'].includes(name) ? 'async ' : '') + `function ${name}(`)
   const end = source.indexOf('\n}', start) + 2
   assert.ok(start >= 0 && end > start, name)
   return source.slice(start, end)
@@ -39,7 +39,7 @@ function fixture({ output = '', fail = false, missing = [], items = [{ day: '202
       return { text: output, provider: 'mock', model: 'mock', finish: { kind: 'stop' } }
     },
   }
-  const api = runInNewContext(`${prompts}\n${definitions}\n({composeDaily, composeSpan})`, context)
+  const api = runInNewContext(`${prompts}\n${definitions}\n({composeDaily, composeSpan, buildDailyDigest, allocateProjectBudgets})`, context)
   const compose = async (scope, period, sourceSessions = sessions, cfg = {}) => {
     const meta = { stats: { turns: 1, toolCalls: 0 }, counts: { codex: 1 }, projects: { 个人工作台: 1 } }
     const result = period === 'daily'
@@ -47,7 +47,7 @@ function fixture({ output = '', fail = false, missing = [], items = [{ day: '202
       : await api.composeSpan({}, cfg, scope, period, '2026-W45', range, meta)
     return { text: typeof result === 'string' ? result : result.text, error: result.error, meta }
   }
-  return { calls, compose }
+  return { calls, compose, api }
 }
 
 test('six composition routes use project daily records and two-section span reports', async () => {
@@ -169,4 +169,49 @@ test('weekly accepts real project names, markdown fences, 下周工作计划, an
   assert.match(result.text, /### 漏损智能体：完成测评时间轴与产销差题库优化/)
   assert.match(result.text, /## 二、下周计划\n\n### 漏损智能体\n\n1\. 推进测评平台输出端优化。/)
   assert.doesNotMatch(result.text, /AI工作文档管理|本周记录|```/)
+})
+
+test('daily digest covers beyond 24 turns with input/output pairs, head+tail replies, and no tool errors', () => {
+  const env = fixture()
+  const turns = Array.from({ length: 32 }, (_, idx) => ({
+    startedAt: 1 + idx,
+    endKind: 'completed',
+    requests: [{ text: `第 ${idx + 1} 轮需求：处理模块 ${idx + 1}` }],
+    results: [{ text: idx === 31 ? '开头说明：开始执行重构。' + '中间细节过程。'.repeat(60) + '最终结论：已完成第32轮上线交付。' : `第 ${idx + 1} 轮完成。` }],
+    errors: [{ tool: 'bash', message: 'npm test exited with code 1' }],
+  }))
+  turns.push({ startedAt: 99, endKind: 'completed', requests: [{ text: '继续' }], results: [{ text: '好的' }], errors: [] })
+  turns.push({ startedAt: 100, endKind: 'completed', requests: [{ text: '继续' }], results: [{ text: '已完成最后一项核对并输出最终结论文档。' }], errors: [] })
+  const digest = env.api.buildDailyDigest([{ id: 's1', project: '漏损智能体', title: '长会话', source: 'codex', stats: { turns: turns.length }, turns }], range, { stats: { sessions: 1, turns: turns.length } })
+  assert.match(digest, /第 1 轮需求/)
+  assert.match(digest, /第 32 轮需求/)
+  assert.match(digest, /最终结论：已完成第32轮上线交付。/, 'long assistant output retains tail conclusion')
+  assert.match(digest, /已完成最后一项核对并输出最终结论文档。/, 'trivial continuation with substantive output is kept')
+  assert.doesNotMatch(digest, /另有 .* 轮略|\[工具报错\]|npm test exited/)
+})
+
+test('monthly groups dailies by project with reportNames merge, weighted budgets, and hollow omission', async () => {
+  const d1 = '# 2026年11月2日 工作日报\n\n### water-loss-agent：推进测评改造\n1. 完成测评时间轴升级。\n产出：新版测评页上线。\n\n### 临时目录：零碎探索\n1. 已启动结构整理。\n产出：本次会话未形成可确认的交付物。'
+  const d2 = '# 2026年11月18日 工作日报\n\n### agent_accuracy_evaluator：扩展产销差题库\n1. 完成产销差指标题库验证。\n产出：验证集可用。'
+  const env = fixture({
+    items: [
+      { day: '2026-11-02', text: d1, meta: { projects: { 'water-loss-agent': 2, '临时目录': 1 } } },
+      { day: '2026-11-18', text: d2, meta: { projects: { 'agent_accuracy_evaluator': 3 } } },
+    ],
+    output: '## 本月工作\n\n### P1：完成测评平台与题库升级\n1. **测评能力建设**：升级时间轴视图并完成产销差验证集建设。\n\n### 虚构项目\n1. 不应出现。\n\n## 下月计划\n\n### P1\n1. 推进业务方试用。',
+  })
+  const cfg = { reportNames: { 'folder:water-loss-agent': '漏损智能体', 'folder:agent_accuracy_evaluator': '漏损智能体' } }
+  const result = await env.compose('work', 'monthly', sessions, cfg)
+  assert.equal(result.meta.model.fallback, false)
+  assert.match(env.calls[0].input, /【P1】漏损智能体（2 天有记录，5 个会话）/)
+  assert.match(result.text, /## 本月工作\n\n### 漏损智能体：完成测评平台与题库升级/)
+  assert.match(result.text, /## 下月计划\n\n### 漏损智能体\n\n1\. 推进业务方试用。/)
+  assert.doesNotMatch(result.text, /临时目录|虚构项目|不应出现|### P1/)
+
+  const budgets = env.api.allocateProjectBudgets([
+    { rawLength: 12000, weight: 20000 },
+    { rawLength: 500, weight: 600 },
+    { rawLength: 500, weight: 600 },
+  ], 15000, 450, 12000)
+  assert.deepEqual(budgets, [12000, 500, 500], 'small projects never starve the core project')
 })
