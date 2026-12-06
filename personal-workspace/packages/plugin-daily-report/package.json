@@ -1,6 +1,6 @@
 {
   "name": "@local/plugin-daily-report",
-  "version": "0.11.0",
+  "version": "0.11.2",
   "private": true,
   "type": "module",
   "description": "Daily, weekly and monthly reports plus per-project weekly reports with name mapping, batch generation, annotations, schedules and configurable outputs",

@@ -24,12 +24,13 @@ test('project weekly reports anchor on a folder and extract only that project fr
     await mkdir(sameNamePath, { recursive: true })
 
     const reports = join(dir, 'reports')
-    const daily = async (day, body) => {
+    const daily = async (day, body, meta) => {
       const folder = join(reports, 'work', 'daily', day)
       await mkdir(folder, { recursive: true })
       await writeFile(join(folder, 'draft.md'), body)
+      if (meta) await writeFile(join(folder, 'meta.json'), JSON.stringify(meta))
     }
-    await daily('2026-11-16', '# 2026年11月16日 工作日报\n\n### 项目甲：完成登录联调\n\n1. 完成登录接口联调，错误码已统一。\n\n产出：登录接口可用于联调。\n\n### 项目乙：整理文档\n\n1. 整理部署文档。\n')
+    await daily('2026-11-16', '# 2026年11月16日 工作日报\n\n### 项目甲：完成登录联调\n\n1. 完成登录接口联调，错误码已统一。\n\n产出：登录接口可用于联调。\n\n### 项目乙：整理文档\n\n1. 整理部署文档。\n', { projects: { '项目甲': 2, '项目乙': 1 } })
     await daily('2026-11-17', '# 2026年11月17日 工作日报\n\n### 项目乙：补充部署说明\n\n1. 补充部署步骤。\n')
     await daily('2026-11-18', '# 2026年11月18日 工作日报\n\n### 项目甲：补齐权限校验\n\n1. 补齐管理员权限校验并补充测试。\n\n产出：权限用例通过。\n')
     await daily('2026-11-19', '# 2026年11月19日 工作日报\n\n### 项目甲：修复会话过期\n\n1. 修复会话过期后的跳转。\n')
@@ -76,6 +77,16 @@ test('project weekly reports anchor on a folder and extract only that project fr
     assert.equal(empty.body.config.projectReports[0].sourceName, '项目甲')
     assert.equal(empty.body.config.projectReports[0].readable, true)
     assert.equal(empty.body.config.projectReports[0].hasReport, false)
+    assert.equal(empty.body.config.projectReports[0].schedule.cron, '0 1 * * 1')
+
+    const workStatus = await request('/report/status?scope=work&period=daily&key=2026-11-20')
+    assert.equal(workStatus.status, 200)
+    assert.deepEqual(workStatus.body.config.projectReports.map(item => item.name), ['漏损智能体'])
+    assert.ok(Array.isArray(workStatus.body.config.allNamingProjects))
+    const siblingNamed = workStatus.body.config.allNamingProjects.find(item => item.sourceName === '项目乙')
+    assert.equal(siblingNamed?.path, siblingPath, 'work project subdirectories resolve to real paths for one-click weekly report enablement')
+    assert.ok(siblingNamed?.scopes.includes('work'))
+    assert.ok(Object.hasOwn(workStatus.body.config.scheduleNextRuns, 'work:daily'))
 
     const before = await request(`/report/status?scope=project&period=weekly&key=2026-W47&project=${encodeURIComponent(projectPath)}`)
     assert.equal(before.body.hasReport, false)
@@ -90,11 +101,12 @@ test('project weekly reports anchor on a folder and extract only that project fr
     assert.deepEqual(generated.body.meta.dailies.missing, [])
     assert.match(generated.body.text, /^# 项目周报$/m)
     assert.match(generated.body.text, /^\*\*项目：\*\* 漏损智能体 {2}$/m)
+    assert.doesNotMatch(generated.body.text, /^\*\*姓名：\*\*/m)
     assert.match(generated.body.text, /^## 一、本周工作与进展$/m)
     assert.match(generated.body.text, /^### 漏损智能体：本周记录$/m)
+    assert.match(generated.body.text, /^## 二、下周计划\n\n暂无明确计划。$/m)
     assert.equal(/项目乙|整理部署文档/.test(generated.body.text), false, 'other projects must not leak into the project report')
-    assert.equal(/下周计划|下月计划/.test(generated.body.text), false)
-    assert.match(generated.body.name, /项目周报_漏损智能体_测试人\.md$/)
+    assert.match(generated.body.name, /_漏损智能体_周报\.md$/)
     assert.deepEqual(generated.body.meta.project, { name: '漏损智能体', sourceName: '项目甲', path: projectPath })
     assert.ok(scans.length === 0, 'project generation reads work dailies instead of scanning sessions')
 
@@ -113,6 +125,20 @@ test('project weekly reports anchor on a folder and extract only that project fr
     const annotations = await request(`/report/annotations?scope=project&period=weekly&key=2026-W47&project=${encodeURIComponent(projectPath)}`)
     assert.equal(annotations.body.items.length, 1)
     assert.equal(annotations.body.items[0].note, '补充接口的验收范围')
+
+    const renamed = await request('/report/config', { reportNames: { 'folder:项目甲': '漏损智能体新名称' } })
+    assert.equal(renamed.status, 200)
+    assert.equal(renamed.body.reportNames['folder:项目甲'], '漏损智能体新名称')
+    const linked = await request(`/report/status?scope=project&key=2026-W47&project=${encodeURIComponent(projectPath)}`)
+    assert.equal(linked.body.config.namingProjects[0].name, '漏损智能体新名称')
+    assert.equal(linked.body.filePath, after.body.filePath)
+    assert.equal(linked.body.text, after.body.text)
+    const reset = await request('/report/config', { reportNames: { 'folder:项目甲': '' } })
+    assert.equal(reset.status, 200)
+    const restored = await request(`/report/status?scope=project&key=2026-W47&project=${encodeURIComponent(projectPath)}`)
+    assert.equal(restored.body.project.name, '项目甲')
+    assert.equal(restored.body.filePath, after.body.filePath)
+    await request('/report/config', { reportNames: { 'folder:项目甲': '漏损智能体' } })
 
     const scheduled = await request('/report/config', { schedule: { scope: 'project', period: 'weekly', project: projectPath, enabled: true, cron: '0 17 * * 5' } })
     assert.equal(scheduled.status, 200)
@@ -178,7 +204,7 @@ test('project weekly reports anchor on a folder and extract only that project fr
   }
 })
 
-test('project weekly format keeps the anchored project title and drops model-written plans', async () => {
+test('project weekly format keeps anchored project title and fixed two chapters', async () => {
   const source = await readFile(new URL('../../packages/plugin-daily-report/index.js', import.meta.url), 'utf8')
   const names = ['clip', 'normalizeMarkdown', 'splitReportSections', 'weeklySectionKind', 'stripListMarker', 'parseWeeklyProject', 'parseWeeklyProjects', 'formatProjectWeekly', 'projectKeyOfName']
   const definitions = names.map(name => {
@@ -188,19 +214,30 @@ test('project weekly format keeps the anchored project title and drops model-wri
     return source.slice(start, end)
   }).join('\n')
   const { formatProjectWeekly } = await import('data:text/javascript,' + encodeURIComponent(definitions + '\nexport { formatProjectWeekly }'))
-  const output = formatProjectWeekly([
+  const withPlan = formatProjectWeekly([
     '## 一、本周工作与进展',
     '### 其他项目：不该出现的项目',
     '1. 其他项目事项。',
     '### 项目甲：联调完成',
-    '1. 完成登录接口联调。',
-    '2. 补齐权限校验。',
+    '本部分围绕项目甲展开，这段导语不应保留。',
+    '1. **接口联调**：完成登录接口联调并补齐权限校验。',
     '## 二、下周计划',
+    '### 其他项目',
+    '1. 其他项目计划。',
     '### 项目甲',
-    '1. 继续联调。',
+    '1. 推进业务方联调验收。',
   ].join('\n'), '项目甲')
-  assert.match(output, /^## 一、本周工作与进展$/m)
-  assert.match(output, /^### 项目甲：联调完成$/m)
-  assert.doesNotMatch(output, /其他项目|下周计划|继续联调/)
+  assert.match(withPlan, /^## 一、本周工作与进展$/m)
+  assert.match(withPlan, /^### 项目甲：联调完成$/m)
+  assert.match(withPlan, /^## 二、下周计划\n\n1\. 推进业务方联调验收。$/m)
+  assert.doesNotMatch(withPlan, /其他项目|其他项目计划|这段导语不应保留/)
+
+  const withoutPlan = formatProjectWeekly([
+    '## 一、本周工作与进展',
+    '### 【项目甲】：联调完成',
+    '1. **接口联调**：完成登录接口联调。',
+  ].join('\n'), '漏损智能体', '项目甲')
+  assert.match(withoutPlan, /^### 漏损智能体：联调完成$/m)
+  assert.match(withoutPlan, /^## 二、下周计划\n\n暂无明确计划。$/m)
   assert.throws(() => formatProjectWeekly('## 本周工作与进展\n### 其他项目：本周事项\n1. 其他项目事项。', '项目甲'), /report-outline-project-mismatch/)
 })

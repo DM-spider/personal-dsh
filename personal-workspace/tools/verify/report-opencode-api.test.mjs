@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
@@ -50,7 +50,7 @@ test('report route reads an OpenCode database source end to end', async () => {
       sources: [{ kind: 'dsh' }, { kind: 'opencode', path: dataDir }],
       outputs: [join(dir, 'reports')],
       projects: [],
-      projectRoots: { work: [projectDir], study: [] },
+      projectRoots: { work: [dirname(projectDir)], study: [] },
       schedule: { enabled: false, cron: '0 22 * * *' },
       schedules: {},
       migrated: true,
@@ -94,6 +94,15 @@ test('report route reads an OpenCode database source end to end', async () => {
 
     const saved = await readFile(join(dir, 'reports', 'work', 'daily', '2026-11-18', '2026-11-18_日报.md'), 'utf8')
     assert.match(saved, /口径与财务表一致/)
+    const detected = await request('/report/status?scope=work&period=daily&key=2026-11-18')
+    assert.deepEqual(detected.body.config.namingProjects.map(project => project.sourceName), ['water-loss-agent'])
+    const rename = await request('/report/config', { reportNames: { 'folder:water-loss-agent': '漏损智能体' } })
+    assert.equal(rename.status, 200)
+    const weekly = await request('/report/generate', { scope: 'work', period: 'weekly', key: '2026-W47' })
+    assert.equal(weekly.body.ok, true, JSON.stringify(weekly.body))
+    assert.match(weekly.body.text, /^### 漏损智能体：/m)
+    assert.match(weekly.body.text, /口径与财务表一致/)
+    assert.doesNotMatch(weekly.body.text, /^### water-loss-agent/m)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

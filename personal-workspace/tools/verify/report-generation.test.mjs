@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 
@@ -8,9 +9,9 @@ const source = await readFile(new URL('../../packages/plugin-daily-report/index.
 const promptStart = source.indexOf('function reportHeadings(')
 const promptEnd = source.indexOf('async function callModel(', promptStart)
 const prompts = source.slice(promptStart, promptEnd)
-const names = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'formatWeeklyWork', 'weeklySectionKind', 'stripListMarker', 'parseWeeklyProject', 'parseWeeklyProjects', 'weeklyProjectText', 'splitPlanLabel', 'parseWeeklyPlans', 'weeklyPlanText', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'buildSpanInput', 'aggregateDailies', 'cnDateText', 'weeklyPeriodText', 'clockStamp', 'headerOf', 'renderDaily', 'baseName', 'composeDaily', 'composeSpan']
+const names = ['clip', 'stripDailyHeading', 'splitReportSections', 'dailyContent', 'summarizeDailySections', 'normalizeMarkdown', 'formatDailyProjects', 'formatReportBody', 'formatWeeklyWork', 'weeklySectionKind', 'stripListMarker', 'parseWeeklyProject', 'parseWeeklyProjects', 'weeklyProjectText', 'splitPlanLabel', 'parseWeeklyPlans', 'weeklyPlanText', 'emptyDailySections', 'cleanModelText', 'buildDailyDigest', 'buildSpanInput', 'aggregateDailies', 'cnDateText', 'weeklyPeriodText', 'clockStamp', 'headerOf', 'renderDaily', 'baseName', 'projectKeyOfName', 'reportProjectKey', 'reportProjectName', 'reportProjectBlocks', 'projectBlockHash', 'dailyProjectSections', 'resolveSectionDisplayName', 'groupDailyProjects', 'cleanProjectHeadingLabel', 'projectMatchesLabel', 'matchProjectBlock', 'isHollowDailyProject', 'projectBlockText', 'projectFallbackWeekly', 'composeDaily', 'composeWeekly', 'composeSpan']
 const definitions = names.map(name => {
-  const start = source.indexOf((['composeDaily', 'composeSpan'].includes(name) ? 'async ' : '') + `function ${name}(`)
+  const start = source.indexOf((['composeDaily', 'composeWeekly', 'composeSpan'].includes(name) ? 'async ' : '') + `function ${name}(`)
   const end = source.indexOf('\n}', start) + 2
   assert.ok(start >= 0 && end > start, name)
   return source.slice(start, end)
@@ -30,7 +31,7 @@ function fixture({ output = '', fail = false, missing = [], items = [{ day: '202
   const context = {
     SOURCE_LABEL: { codex: 'Codex' },
     periodRange: () => range, shortLabelOf: () => ({ text: '示例期间' }), dayOf: () => '2026-11-02', weekdayOf: () => '周一', periodKey: () => '2026-W45', dayStart: () => 1,
-    clockOf: () => '09:00', productsOf: () => [], sha256: () => 'example-hash',
+    clockOf: () => '09:00', productsOf: () => [], sha256: value => createHash('sha256').update(value).digest('hex'),
     readDailyReports: async () => ({ items, missing }), spanAnnotations: async () => { throw new Error('independent generation must not read annotations') },
     callModelWithRetry: async (_rt, system, input) => {
       calls.push({ system, input })
@@ -39,11 +40,11 @@ function fixture({ output = '', fail = false, missing = [], items = [{ day: '202
     },
   }
   const api = runInNewContext(`${prompts}\n${definitions}\n({composeDaily, composeSpan})`, context)
-  const compose = async (scope, period, sourceSessions = sessions) => {
+  const compose = async (scope, period, sourceSessions = sessions, cfg = {}) => {
     const meta = { stats: { turns: 1, toolCalls: 0 }, counts: { codex: 1 }, projects: { 个人工作台: 1 } }
     const result = period === 'daily'
-      ? await api.composeDaily({}, scope, '2026-11-02', range, sourceSessions, meta)
-      : await api.composeSpan({}, {}, scope, period, '2026-W45', range, meta)
+      ? await api.composeDaily({}, scope, '2026-11-02', range, sourceSessions, meta, cfg)
+      : await api.composeSpan({}, cfg, scope, period, '2026-W45', range, meta)
     return { text: typeof result === 'string' ? result : result.text, error: result.error, meta }
   }
   return { calls, compose }
@@ -51,7 +52,7 @@ function fixture({ output = '', fail = false, missing = [], items = [{ day: '202
 
 test('six composition routes use project daily records and two-section span reports', async () => {
   for (const [scope, periods] of Object.entries(expected)) for (const [period, [first, second]] of Object.entries(periods)) {
-    const output = period === 'daily' ? '### 个人工作台：报告规则调整\n介绍：整理个人报告。\n1. 报告规则：已完成项目结构。\n\n产出：报告规则文档。' : `## ${first}\n### 个人工作台：报告规则调整\n1. 报告规则：已完成两章结构。\n## 建议\n- 额外检查。\n## ${second}\n暂无明确计划。`
+    const output = period === 'daily' ? '### P1：报告规则调整\n介绍：整理个人报告。\n1. 报告规则：已完成项目结构。\n\n产出：报告规则文档。' : `## ${first}\n### ${period === 'weekly' ? 'P1' : '个人工作台'}：报告规则调整\n1. 报告规则：已完成两章结构。\n## 建议\n- 额外检查。\n## ${second}\n暂无明确计划。`
     const env = fixture({ output })
     const result = await env.compose(scope, period)
     assert.equal(result.meta.model.fallback, false, scope + ':' + period)
@@ -111,4 +112,61 @@ test('summaries report missing daily records without a model or source footer', 
   assert.doesNotMatch(result.text, /依据|由 .* 汇总|模型不可用/)
   assert.equal(result.meta.dailies.used.length, 1)
   assert.deepEqual(result.meta.dailies.missing, ['2026-11-03'])
+})
+
+
+test('same mapped name merges multiple directories in daily and weekly while discarding invented headings', async () => {
+  const other = { ...sessions[0], id: 'session-2', project: '评测工具' }
+  const first = await fixture({ output: '### P1：整理报告\n1. 核对报告规则。\n### 虚构项目\n1. 这条不应出现。' })
+    .compose('work', 'daily', [sessions[0]], { reportNames: { 'folder:个人工作台': '旧名称' } })
+  const second = await fixture({ output: '### P1：完成归组与测评\n1. 完成归组修改并验证测评页面。' })
+    .compose('work', 'daily', [sessions[0], other], { reportNames: { 'folder:个人工作台': '新名称', 'folder:评测工具': '新名称' } })
+  assert.doesNotMatch(first.text, /虚构项目|这条不应出现/)
+  assert.equal([...second.text.matchAll(/^### 新名称：/gm)].length, 1, 'same mapped display name merges into one daily section')
+  assert.deepEqual([...second.meta.projectSections[0].sourceNames].sort(), ['个人工作台', '评测工具'].sort())
+  const env = fixture({ items: [{ day: '2026-11-02', ...first }, { day: '2026-11-03', ...second }],
+    output: '## 本周工作与进展\n### P1：整理报告与测评\n1. **规则与测评**：完成报告归组修改并验证测评页面。\n### 伪造分类\n1. 这条也不应出现。\n## 下周计划\n### P1\n1. 补全记录。' })
+  const { text } = await env.compose('work', 'weekly', sessions, { reportNames: { 'folder:个人工作台': '新名称', 'folder:评测工具': '新名称' } })
+  assert.match(env.calls[0].input, /【P1】新名称（2 天有记录/)
+  assert.doesNotMatch(env.calls[0].input, /【P2】/)
+  assert.equal([...text.matchAll(/^### 新名称：/gm)].length, 1, 'same mapped display name merges into one weekly section')
+  assert.match(text, /### 新名称：整理报告与测评/)
+  assert.match(text, /### 新名称\n\n1\. 补全记录/)
+  assert.doesNotMatch(text, /旧名称|伪造分类|这条也不应出现|### P1/)
+})
+
+test('weekly accepts real project names, markdown fences, 下周工作计划, and omits hollow projects with intro paragraphs', async () => {
+  const daily = [
+    '# 2026年12月4日 周五 工作日报',
+    '',
+    '### 漏损智能体：完成测评平台优化',
+    '1. 优化时间轴报告与产销差临时题。',
+    '产出：新版测评报告可用。',
+    '',
+    '### AI工作文档管理：开展会议纪要整理',
+    '两项文档分别对应应急监测讨论和漏损业务对接。',
+    '1. 开展漏损对接会议纪要整理。',
+    '产出：本次会话未形成可确认的交付物。',
+  ].join('\n')
+  const env = fixture({
+    items: [{ day: '2026-12-04', text: daily, meta: { projects: { '漏损智能体': 2, 'AI工作文档管理': 1 } } }],
+    output: [
+      '```markdown',
+      '## 一、本周工作与进展',
+      '',
+      '### 漏损智能体：完成测评时间轴与产销差题库优化',
+      '1. **测评能力升级**：上线执行时间轴报告并完成产销差临时题拆分，便于逐题核验。',
+      '',
+      '## 二、下周工作计划',
+      '',
+      '### 漏损智能体',
+      '1. 推进测评平台输出端优化。',
+      '```',
+    ].join('\n'),
+  })
+  const result = await env.compose('work', 'weekly')
+  assert.equal(result.meta.model.fallback, false, 'fenced output and real project names must match without falling back')
+  assert.match(result.text, /### 漏损智能体：完成测评时间轴与产销差题库优化/)
+  assert.match(result.text, /## 二、下周计划\n\n### 漏损智能体\n\n1\. 推进测评平台输出端优化。/)
+  assert.doesNotMatch(result.text, /AI工作文档管理|本周记录|```/)
 })

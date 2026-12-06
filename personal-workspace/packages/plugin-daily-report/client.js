@@ -8,7 +8,6 @@ window.__ModuleLoader__.load({
     const PANEL_KEY = 'daily-report'
     const STATUS_URL = '/report/status'
     const GENERATE_URL = '/report/generate'
-    const GENERATE_ALL_URL = '/report/generate-all'
     const CONFIG_URL = '/report/config'
     const REVISE_URL = '/report/revise'
     const ANNOTATIONS_URL = '/report/annotations'
@@ -317,6 +316,14 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const SETTINGS_TABS = [
+      { key: 'scopes', label: '扫描目录' },
+      { key: 'project-reports', label: '项目周报' },
+      { key: 'names', label: '名称映射' },
+      { key: 'schedules', label: '定时' },
+      { key: 'io', label: '来源与存储' },
+    ]
+
     const ReportDocument = React.memo(Doc)
 
     /* ---------------------------- 面板 ---------------------------- */
@@ -328,12 +335,17 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [loading, setLoading] = useState(!reportWarm)
       const [note, setNote] = useState(null)
-      const [preview, setPreview] = useState(true)
+      const [metaOpen, setMetaOpen] = useState(false)
+      const [settingsOpen, setSettingsOpen] = useState(false)
+      const [settingsTab, setSettingsTab] = useState('scopes')
       const [newSource, setNewSource] = useState('')
       const [newOutput, setNewOutput] = useState('')
-      const [newProjectPath, setNewProjectPath] = useState('')
-      const [newProjectName, setNewProjectName] = useState('')
-      const [cronDraft, setCronDraft] = useState(null)
+      const [newWorkPath, setNewWorkPath] = useState('')
+      const [newStudyPath, setNewStudyPath] = useState('')
+      const [newProjectReportPath, setNewProjectReportPath] = useState('')
+      const [savingReportNames, setSavingReportNames] = useState(false)
+      const [reportNameDrafts, setReportNameDrafts] = useState({})
+      const [cronDrafts, setCronDrafts] = useState({})
       const [annotations, setAnnotations] = useState(reportAnnotationsWarm)
       const [showHistory, setShowHistory] = useState(false)
       const [annotationDraft, setAnnotationDraft] = useState(null)
@@ -348,8 +360,13 @@ window.__ModuleLoader__.load({
       const previewRef = useRef(null)
       const railRef = useRef(null)
       const composerRef = useRef(null)
-      const projectSectionRef = useRef(null)
-      const restoreProjectPathFocus = useRef(false)
+      const workRootsRef = useRef(null)
+      const studyRootsRef = useRef(null)
+      const projectReportAddRef = useRef(null)
+      const restoreRootFocus = useRef('')
+      const restoreProjectReportFocus = useRef(false)
+      const settingsButtonRef = useRef(null)
+      const drawerCloseRef = useRef(null)
       const addButtonRef = useRef(null)
       const returnFocusRef = useRef('')
       const scrollRailRef = useRef(false)
@@ -431,10 +448,6 @@ window.__ModuleLoader__.load({
           setSelection(next)
           setStatus(result)
           if (isDefaultReport(result)) reportWarm = result
-          if (scopeChanged) {
-            setNewProjectPath('')
-            setNewProjectName('')
-          }
           if (Array.isArray(result.annotations) && (changed || annotationSequence === annotationLoadSequence.current)) {
             ++annotationLoadSequence.current
             if (isDefaultReport(result)) reportAnnotationsWarm = result.annotations
@@ -671,9 +684,9 @@ window.__ModuleLoader__.load({
       }, [annotationConfirm, annotationEditing, loadAnnotations, say, focusPreview])
 
       useEffect(() => {
-        if (!preview || !status?.hasReport || Array.isArray(status.annotations)) return
+        if (!status?.hasReport || Array.isArray(status.annotations)) return
         loadAnnotations()
-      }, [preview, loadAnnotations, scope, period, key, status?.hasReport, status?.sha, status?.reportId, status?.annotations])
+      }, [loadAnnotations, scope, period, key, status?.hasReport, status?.sha, status?.reportId, status?.annotations])
 
       useLayoutEffect(() => {
         if (railRef.current) railRef.current.scrollTop = 0
@@ -787,38 +800,6 @@ window.__ModuleLoader__.load({
         }
       }, [key, load, loading, period, say, scope])
 
-      const generateAll = useCallback(async () => {
-        if (operating.current || loading || annotationOpen || annotationEditing || annotationBusy) return
-        const target = requested.current
-        operating.current = true
-        ++loadSequence.current
-        reading.current = false
-        setBusy('generate-all')
-        setNote(null)
-        try {
-          const result = await callJson(GENERATE_ALL_URL, pointsTo({ key: target.key }))
-          if (!alive.current || target !== requested.current) return
-          if (!result.ok) {
-            const guidance = {
-              'no-project': '请先添加项目。',
-              'no-output': '请先设置报告保存位置。',
-            }[result.error]
-            say(guidance ? 'warn' : 'err', guidance ? (result.message || guidance) : failureText(result, '生成失败'), 'projects')
-            return
-          }
-          const results = Array.isArray(result.results) ? result.results : []
-          const failed = results.filter(item => !item.ok)
-          const detail = failed.map(item => (item.project?.name || item.project?.sourceName || '项目') + '：' + (item.message || item.error || '生成失败')).join('；')
-          if (!failed.length) say('ok', '已生成 ' + result.generated + ' 份项目周报', 'projects')
-          else if (result.generated) say('warn', '已生成 ' + result.generated + ' 份，' + failed.length + ' 份未生成。' + detail, 'projects')
-          else say('err', '项目周报未生成。' + detail, 'projects')
-          await load(target)
-        } finally {
-          operating.current = false
-          if (alive.current) setBusy('')
-        }
-      }, [annotationBusy, annotationEditing, annotationOpen, load, loading, say])
-
       const revise = useCallback(async () => {
         if (operating.current || loading || annotationBusy || annotationOpen || annotationEditing) return
         const target = requested.current
@@ -869,6 +850,7 @@ window.__ModuleLoader__.load({
             onCommit?.()
             if (area) setNote(current => current?.area === area ? null : current)
           })
+          if (!refreshed && area === 'report-names') say('warn', '名称已保存，刷新页面可查看最新设置。', area)
           return Boolean(refreshed)
         } finally {
           operating.current = false
@@ -879,26 +861,66 @@ window.__ModuleLoader__.load({
       const config = status?.config || {}
       const projectReports = config.projectReports || []
       const currentProject = status?.project || null
-      const task = scope === 'project'
-        ? (config.schedule || { enabled: false, cron: DEFAULT_CRONS.weekly })
-        : config.schedules?.[scope]?.[period] || (scope === 'work' && period === 'daily' ? config.schedule : null) || { enabled: false, cron: DEFAULT_CRONS[period] }
-      const schedule = scope === 'project'
-        ? { ...task, nextRunAt: task.nextRunAt || null }
-        : { ...task, nextRunAt: config.schedule?.nextRunAt }
-      const cronSelection = scope + ':' + period + (scope === 'project' ? ':' + (currentProject?.path || '') : '')
-      const cronInput = cronDraft?.selection === cronSelection ? cronDraft.value : schedule.cron || DEFAULT_CRONS[period]
-
-      useEffect(() => {
-        setCronDraft({ selection: cronSelection, value: schedule.cron || DEFAULT_CRONS[period] })
-      }, [cronSelection, schedule.cron, scope, period])
       const sources = config.sources || []
       const outputs = config.outputs || []
       const scopeLabel = scope === 'study' ? '学习' : scope === 'project' ? '项目' : '工作'
       const savedProjectRoots = config.projectRoots?.[scope]
       const projectRoots = savedProjectRoots || []
+      const workRoots = config.projectRoots?.work || []
+      const studyRoots = config.projectRoots?.study || []
       const hasLegacyProjects = !savedProjectRoots && config.projects?.some(item => item.scope === scope)
+      const hasLegacyWork = !config.projectRoots?.work && config.projects?.some(item => item.scope === 'work')
+      const hasLegacyStudy = !config.projectRoots?.study && config.projects?.some(item => item.scope === 'study')
       const hasProjects = projectRoots.length > 0 || hasLegacyProjects
       const blocked = Boolean(busy) || loading
+      const reportNames = config.reportNames || status?.reportNames || {}
+      const rawNamingList = Array.isArray(config.allNamingProjects)
+        ? config.allNamingProjects
+        : Array.isArray(config.namingProjects ?? status?.namingProjects)
+          ? (config.namingProjects ?? status?.namingProjects)
+          : null
+
+      const projectReportKeys = new Set(projectReports.map(item => 'folder:' + String(item.sourceName || '').normalize('NFC').trim().toLowerCase()))
+      const namingMap = new Map()
+      for (const item of projectReports) {
+        const k = 'folder:' + String(item.sourceName || '').normalize('NFC').trim().toLowerCase()
+        namingMap.set(k, {
+          key: k,
+          sourceName: item.sourceName,
+          name: item.name,
+          path: item.path,
+          scopes: ['work'],
+        })
+      }
+      for (const item of Array.isArray(rawNamingList) ? rawNamingList : []) {
+        const scopes = Array.isArray(item.scopes) ? item.scopes.filter(tag => tag === 'work' || tag === 'study') : []
+        const existing = namingMap.get(item.key)
+        if (existing) {
+          if (!existing.path && item.path) existing.path = item.path
+          for (const tag of scopes) if (!existing.scopes.includes(tag)) existing.scopes.push(tag)
+        } else {
+          namingMap.set(item.key, {
+            key: item.key,
+            sourceName: item.sourceName,
+            name: item.name,
+            path: item.path || '',
+            scopes,
+          })
+        }
+      }
+      const namingRows = [...namingMap.values()]
+        .sort((left, right) => left.sourceName.localeCompare(right.sourceName, 'zh-CN'))
+        .map(project => {
+          const effectiveName = project.name === project.sourceName ? '' : project.name || ''
+          const saved = Object.hasOwn(reportNames, project.key) ? reportNames[project.key] : effectiveName
+          const value = Object.hasOwn(reportNameDrafts, project.key) ? reportNameDrafts[project.key] : saved
+          return { ...project, saved, value }
+        })
+      const workNamingRows = namingRows.filter(row => row.scopes.includes('work') || !row.scopes.includes('study'))
+      const studyNamingRows = namingRows.filter(row => row.scopes.includes('study'))
+      const workReportCandidates = workNamingRows.filter(row => row.path && !projectReportKeys.has(row.key))
+      const reportNameChanges = namingRows.filter(row => row.value.trim() !== row.saved)
+      const reportNamesBlocked = blocked || annotationOpen || annotationEditing || annotationBusy || !status
       const navigating = Boolean(status) && loading && !busy
       const preservingControls = Boolean(status) && (busy === 'config' || (loading && !busy))
       const projectReady = scope !== 'project' || Boolean(currentProject)
@@ -906,25 +928,73 @@ window.__ModuleLoader__.load({
         || (!projectReady) || (period === 'daily' && scope !== 'project' && !hasProjects))
       const primaryMuted = Boolean(busy) || generateUnavailable
 
+      const openSettings = useCallback((tab) => {
+        setSettingsTab(tab || (scope === 'project' ? 'project-reports' : 'scopes'))
+        setSettingsOpen(true)
+      }, [scope])
+
+      const closeSettings = useCallback(() => {
+        setSettingsOpen(false)
+        window.requestAnimationFrame(() => {
+          settingsButtonRef.current?.focus({ preventScroll: true })
+        })
+      }, [])
+
+      useEffect(() => {
+        if (!settingsOpen) return
+        drawerCloseRef.current?.focus({ preventScroll: true })
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape' && !event.isComposing) {
+            event.preventDefault()
+            closeSettings()
+          }
+        }
+        document.addEventListener('keydown', onKeyDown)
+        return () => document.removeEventListener('keydown', onKeyDown)
+      }, [settingsOpen, closeSettings])
+
       useLayoutEffect(() => {
-        if (blocked || !restoreProjectPathFocus.current) return
-        restoreProjectPathFocus.current = false
-        projectSectionRef.current?.querySelector('input')?.focus({ preventScroll: true })
+        if (blocked || !restoreRootFocus.current) return
+        const target = restoreRootFocus.current
+        restoreRootFocus.current = ''
+        const container = target === 'study' ? studyRootsRef.current : workRootsRef.current
+        container?.querySelector('input')?.focus({ preventScroll: true })
       }, [blocked])
 
-      const scheduleTarget = scope === 'project'
-        ? { scope, period: 'weekly', project: currentProject?.path || '' }
-        : { scope, period }
+      useLayoutEffect(() => {
+        if (blocked || !restoreProjectReportFocus.current) return
+        restoreProjectReportFocus.current = false
+        projectReportAddRef.current?.querySelector('input')?.focus({ preventScroll: true })
+      }, [blocked])
 
-      const toggleSchedule = useCallback(() => {
-        patchConfig({ schedule: { ...scheduleTarget, cron: cronInput.trim().replace(/\s+/g, ' '), enabled: !schedule.enabled } }, 'schedule')
-      }, [cronInput, patchConfig, schedule.enabled, scheduleTarget])
+      const scheduleValueOf = (rowKey, fallbackCron) => (
+        Object.hasOwn(cronDrafts, rowKey) ? cronDrafts[rowKey] : fallbackCron
+      )
 
-      const commitCron = useCallback(() => {
-        const value = cronInput.trim().replace(/\s+/g, ' ')
-        if (value === schedule.cron) return
-        patchConfig({ schedule: { ...scheduleTarget, cron: value } }, 'schedule')
-      }, [cronInput, patchConfig, schedule.cron, scheduleTarget])
+      const toggleTaskSchedule = useCallback((rowKey, target, task) => {
+        const cron = String(Object.hasOwn(cronDrafts, rowKey) ? cronDrafts[rowKey] : task.cron).trim().replace(/\s+/g, ' ')
+        patchConfig({ schedule: { ...target, cron, enabled: !task.enabled } }, 'schedule', () => {
+          setCronDrafts(current => {
+            if (!Object.hasOwn(current, rowKey)) return current
+            const next = { ...current }
+            delete next[rowKey]
+            return next
+          })
+        })
+      }, [cronDrafts, patchConfig])
+
+      const commitTaskCron = useCallback((rowKey, target, task) => {
+        const value = String(Object.hasOwn(cronDrafts, rowKey) ? cronDrafts[rowKey] : task.cron).trim().replace(/\s+/g, ' ')
+        if (value === task.cron) return
+        patchConfig({ schedule: { ...target, cron: value } }, 'schedule', () => {
+          setCronDrafts(current => {
+            if (!Object.hasOwn(current, rowKey)) return current
+            const next = { ...current }
+            delete next[rowKey]
+            return next
+          })
+        })
+      }, [cronDrafts, patchConfig])
 
       const addSource = useCallback(async () => {
         const path = newSource.trim()
@@ -964,61 +1034,90 @@ window.__ModuleLoader__.load({
         patchConfig({ outputs: list }, 'outputs')
       }, [outputs, patchConfig])
 
-      const addProjectPath = async () => {
-        const path = newProjectPath.trim()
+      const addScopeRoot = async (targetScope) => {
+        const raw = targetScope === 'study' ? newStudyPath : newWorkPath
+        const currentList = targetScope === 'study' ? studyRoots : workRoots
+        const area = 'roots-' + targetScope
+        const path = raw.trim()
         if (!path) return
-        if (projectRoots.includes(path)) {
-          say('warn', '这个目录已添加。', 'projects')
+        if (currentList.includes(path)) {
+          say('warn', '这个目录已添加。', area)
           return
         }
-        await patchConfig({ projectRoots: { [scope]: [...projectRoots, path] } }, 'projects', () => {
-          if (requested.current.scope !== scope) return
-          restoreProjectPathFocus.current = true
-          setNewProjectPath(current => current.trim() === path ? '' : current)
+        await patchConfig({ projectRoots: { [targetScope]: [...currentList, path] } }, area, () => {
+          restoreRootFocus.current = targetScope
+          if (targetScope === 'study') setNewStudyPath(current => current.trim() === path ? '' : current)
+          else setNewWorkPath(current => current.trim() === path ? '' : current)
         })
       }
 
-      const removeProjectPath = async ({ path }) => {
-        await patchConfig({ projectRoots: { [scope]: projectRoots.filter(value => value !== path) } }, 'projects', () => {
-          if (requested.current.scope === scope) restoreProjectPathFocus.current = true
+      const removeScopeRoot = async (targetScope, path) => {
+        const currentList = targetScope === 'study' ? studyRoots : workRoots
+        await patchConfig({ projectRoots: { [targetScope]: currentList.filter(value => value !== path) } }, 'roots-' + targetScope, () => {
+          restoreRootFocus.current = targetScope
         })
       }
 
-      const addProjectReport = async () => {
-        const path = newProjectPath.trim()
+      const addProjectReportPath = async (rawPath, clearDraft = false) => {
+        const path = String(rawPath || '').trim()
         if (!path || annotationOpen || annotationEditing || annotationBusy) return
-        const name = newProjectName.trim()
         const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
         if (projectReports.some(item => item.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === normalized)) {
-          say('warn', '这个目录已添加。', 'projects')
+          say('warn', '这个项目目录已开启项目周报。', 'project-reports')
           return
         }
         const previous = requested.current
-        requested.current = { ...previous, scope: 'project', period: 'weekly', project: path, key: null }
-        const list = [...projectReports.map(item => ({ path: item.path, name: item.name })), { path, name }]
-        const ok = await patchConfig({ projectReports: list }, 'projects', () => {
-          if (requested.current.scope !== 'project') return
-          restoreProjectPathFocus.current = true
-          setNewProjectPath(current => current.trim() === path ? '' : current)
-          setNewProjectName(current => current.trim() === name ? '' : current)
+        if (previous.scope === 'project') {
+          requested.current = { ...previous, scope: 'project', period: 'weekly', project: path, key: null }
+        }
+        const list = [...projectReports.map(item => ({ path: item.path, name: item.storageName ?? item.name })), { path }]
+        const ok = await patchConfig({ projectReports: list }, 'project-reports', () => {
+          if (clearDraft) {
+            restoreProjectReportFocus.current = true
+            setNewProjectReportPath(current => current.trim() === path ? '' : current)
+          }
         })
         if (!ok) requested.current = previous
       }
+
+      const addProjectReport = async () => addProjectReportPath(newProjectReportPath, true)
 
       const removeProjectReport = async ({ path }) => {
         if (annotationOpen || annotationEditing || annotationBusy) return
-        const list = projectReports.filter(item => item.path !== path).map(item => ({ path: item.path, name: item.name }))
+        const list = projectReports.filter(item => item.path !== path).map(item => ({ path: item.path, name: item.storageName ?? item.name }))
         const previous = requested.current
-        const removingCurrent = previous.project === path
-        requested.current = {
-          ...previous,
-          project: removingCurrent ? (list[0]?.path || '') : previous.project,
-          key: removingCurrent ? null : previous.key,
+        const removingCurrent = previous.scope === 'project' && previous.project === path
+        if (removingCurrent) {
+          requested.current = {
+            ...previous,
+            project: list[0]?.path || '',
+            key: null,
+          }
         }
-        const ok = await patchConfig({ projectReports: list }, 'projects', () => {
-          if (requested.current.scope === 'project') restoreProjectPathFocus.current = true
+        const ok = await patchConfig({ projectReports: list }, 'project-reports', () => {
+          if (settingsOpen && settingsTab === 'project-reports') restoreProjectReportFocus.current = true
         })
         if (!ok) requested.current = previous
+      }
+
+      const saveReportNames = async () => {
+        if (reportNamesBlocked || !reportNameChanges.length) return
+        const names = Object.fromEntries(reportNameChanges.map(({ key, value }) => [key, value.trim()]))
+        setSavingReportNames(true)
+        try {
+          const saved = await patchConfig({ reportNames: names }, 'report-names', () => {
+            setReportNameDrafts(current => {
+              const next = { ...current }
+              for (const { key, value } of reportNameChanges) {
+                if (next[key] === value) delete next[key]
+              }
+              return next
+            })
+          })
+          if (saved) say('ok', '已保存，下一次生成日报或周报时生效。', 'report-names')
+        } finally {
+          if (alive.current) setSavingReportNames(false)
+        }
       }
 
       const meta = (status && status.meta) || null
@@ -1050,8 +1149,10 @@ window.__ModuleLoader__.load({
         }
         return h('div', { key: item.id, style: S.annotationItem, className: 'pw-rep-note' },
           h('div', { style: S.annotationMeta },
-            h('span', { style: { color: C.text } }, item.kind === 'overall' ? '整篇批注' : '原文批注'),
-            h('span', { style: { ...S.annotationTag, marginLeft: 'auto' } }, item.status === 'resolved' ? '已用于修改' : '待修改'),
+            h('span', { style: { color: C.text, fontWeight: 500 } }, item.kind === 'overall' ? '整篇批注' : '原文批注'),
+            item.status === 'resolved'
+              ? h('span', { style: { ...S.annotationTag, marginLeft: 'auto' } }, '已用于修改')
+              : null,
           ),
           item.kind === 'overall' ? null : h('button', { type: 'button', style: S.annotationQuote, onClick: () => flashQuote(item.quote) }, item.quote),
           editing ? h('div', null,
@@ -1074,9 +1175,9 @@ window.__ModuleLoader__.load({
                 button('取消', () => setAnnotationConfirm(null), S.annotationAction, { key: 'cancel' }),
                 button('确认删除', () => removeAnnotation(item), S.annotationDelete, { key: 'delete' }),
               ] : [
-                button('编辑', () => { setEditError(null); setAnnotationEditing({ id: item.id, note: item.note }); setAnnotationConfirm(null) }, S.annotationAction, { key: 'edit' }),
-                item.status === 'resolved' ? button('重新处理', () => reopenAnnotation(item), S.annotationAction, { key: 'reopen' }) : null,
-                button('删除', () => removeAnnotation(item), S.annotationAction, { key: 'delete' }),
+                button('编辑', () => { setEditError(null); setAnnotationEditing({ id: item.id, note: item.note }); setAnnotationConfirm(null) }, S.annotationTextAction, { key: 'edit', className: 'pw-rep-text-btn' }),
+                item.status === 'resolved' ? button('重新处理', () => reopenAnnotation(item), S.annotationTextAction, { key: 'reopen', className: 'pw-rep-text-btn' }) : null,
+                button('删除', () => removeAnnotation(item), { ...S.annotationTextAction, color: C.dim }, { key: 'delete', className: 'pw-rep-text-btn pw-rep-text-btn-danger' }),
               ],
             ),
           ),
@@ -1107,24 +1208,423 @@ window.__ModuleLoader__.load({
         : null
 
       const periodLabel = (PERIODS.find((item) => item.key === period) || PERIODS[0]).label
-
       const short = (status && status.shortLabel) || { text: periodLabel, weekday: null }
       const rangeText = short.text
+
+      const recordTitle = scope === 'project'
+        ? '项目周报' + (currentProject ? ' · ' + currentProject.name : '')
+        : scopeLabel + periodLabel
+
+      const recordStats = hasReport ? (scope === 'project' ? [
+        meta?.dailies ? { label: '项目记录', value: meta.dailies.used.length + ' 天' } : null,
+        meta?.dailies?.absent?.length ? { label: '无该项目', value: meta.dailies.absent.length + ' 天' } : null,
+        meta?.dailies?.missing?.length ? { label: '缺日报', value: meta.dailies.missing.length + ' 天', tone: 'warn' } : null,
+        meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
+      ] : [
+        period !== 'daily' && meta?.dailies ? { label: '日报', value: meta.dailies.used.length + ' 天' } : null,
+        stats ? { label: period === 'daily' ? '会话' : '会话累计', value: stats.sessions || 0 } : null,
+        stats?.errors ? { label: '报错', value: stats.errors, tone: 'err' } : null,
+        ...['dsh', 'codex', 'claude', 'alma', 'opencode', 'antigravity', 'workbuddy']
+          .filter(name => counts?.[name])
+          .map(name => ({ label: SOURCE_LABEL[name], value: counts[name] })),
+        meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
+      ]).filter(Boolean) : []
+
+      const summaryStats = recordStats.slice(0, 2)
+
+      const renderScheduleRow = ({ rowKey, label, sublabel, target, task, nextRunAt }) => {
+        const value = scheduleValueOf(rowKey, task.cron)
+        return h('div', { key: rowKey, style: S.schedRow, className: 'pw-rep-sched-row' },
+          h('div', { style: S.schedInfo },
+            h('div', { style: S.schedLabel, title: sublabel || label }, label),
+            h('div', { style: S.schedMeta },
+              task.enabled && nextRunAt
+                ? '下次：' + when(nextRunAt)
+                : task.enabled ? '已开启' : '未开启',
+            ),
+          ),
+          h('div', { style: S.schedControls },
+            h('input', {
+              type: 'text',
+              style: S.schedCron,
+              value,
+              placeholder: DEFAULT_CRONS[target.period] || DEFAULT_CRONS.weekly,
+              spellCheck: false,
+              disabled: blocked,
+              'aria-label': label + ' cron 表达式',
+              onChange: (event) => setCronDrafts(current => ({ ...current, [rowKey]: event.target.value })),
+              onBlur: (event) => {
+                if (event.relatedTarget?.getAttribute('role') !== 'switch') commitTaskCron(rowKey, target, task)
+              },
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+              },
+            }),
+            h(Switch, {
+              checked: task.enabled,
+              disabled: blocked,
+              label: label + '定时任务',
+              onChange: () => toggleTaskSchedule(rowKey, target, task),
+            }),
+          ),
+        )
+      }
+
+      const renderGroupedPaths = ({ rows, empty, value, onChange, onAdd, placeholder, ariaLabel, inputBusy, extraAction, area, containerRef, className }) => {
+        const addDisabled = inputBusy || !value.trim()
+        return h('div', { ref: containerRef, className },
+          h('div', { style: S.groupCard },
+            rows.length
+              ? rows.map((row, index) => h('div', {
+                  key: row.key || row.path,
+                  className: 'pw-rep-group-row',
+                  style: { ...S.groupRow, borderTop: index === 0 ? 'none' : '1px solid ' + C.border },
+                },
+                  h('div', { style: S.groupRowMain },
+                    h('span', { style: S.groupPathText }, row.path),
+                    row.inactive ? h('span', { style: S.statusDim }, '未启用')
+                      : row.readable === false ? h('span', { style: S.statusWarn }, '无法访问')
+                        : row.badge ? h('span', { style: S.statusDim }, row.badge) : null,
+                  ),
+                  row.onRemove
+                    ? h('button', {
+                        type: 'button',
+                        className: 'pw-rep-row-remove',
+                        style: S.rowRemoveBtn,
+                        'aria-label': '移除 ' + (row.removeLabel || row.path),
+                        disabled: blocked,
+                        onClick: row.onRemove,
+                      }, '移除')
+                    : null,
+                ))
+              : h('div', { style: S.groupEmpty }, empty),
+            h('div', { style: { ...S.groupAddRow, borderTop: '1px solid ' + C.border } },
+              h('input', {
+                style: S.groupAddInput,
+                value,
+                placeholder,
+                'aria-label': ariaLabel || placeholder,
+                spellCheck: false,
+                disabled: inputBusy,
+                onChange: event => onChange(event.target.value),
+                onKeyDown: event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !addDisabled) onAdd()
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'pw-rep-ghost',
+                style: { height: 30, padding: '0 12px', fontSize: 12 },
+                disabled: addDisabled,
+                onClick: onAdd,
+              }, '添加'),
+            ),
+          ),
+          extraAction || null,
+          note?.area === area ? h('div', { style: { marginTop: 8 } }, h(Notice, { note })) : null,
+        )
+      }
+
+      const drawerScopesContent = h('div', { style: S.drawerStack },
+        h('div', { style: S.drawerBlock },
+          h('div', { style: S.drawerBlockTitle }, '工作目录'),
+          renderGroupedPaths({
+            containerRef: workRootsRef,
+            className: 'pw-rep-work-roots',
+            rows: workRoots.map(path => ({
+              path,
+              readable: !config.unreadableProjectPaths?.includes(path),
+              onRemove: () => removeScopeRoot('work', path),
+            })),
+            empty: !status ? '读取中…' : hasLegacyWork ? '沿用已有项目配置' : '暂无目录',
+            value: newWorkPath,
+            onChange: setNewWorkPath,
+            onAdd: () => addScopeRoot('work'),
+            placeholder: '添加目录路径',
+            ariaLabel: '工作目录路径',
+            inputBusy: blocked || !status,
+            area: 'roots-work',
+          }),
+        ),
+
+        h('div', { style: S.drawerBlockDivider },
+          h('div', { style: S.drawerBlockTitle }, '学习目录'),
+          renderGroupedPaths({
+            containerRef: studyRootsRef,
+            className: 'pw-rep-study-roots',
+            rows: studyRoots.map(path => ({
+              path,
+              readable: !config.unreadableProjectPaths?.includes(path),
+              onRemove: () => removeScopeRoot('study', path),
+            })),
+            empty: !status ? '读取中…' : hasLegacyStudy ? '沿用已有项目配置' : '暂无目录',
+            value: newStudyPath,
+            onChange: setNewStudyPath,
+            onAdd: () => addScopeRoot('study'),
+            placeholder: '添加目录路径',
+            ariaLabel: '学习目录路径',
+            inputBusy: blocked || !status,
+            area: 'roots-study',
+          }),
+        ),
+      )
+
+      const projectReportBusy = blocked || annotationOpen || annotationEditing || annotationBusy
+      const drawerProjectReportsContent = h('div', { style: S.drawerStack },
+        h('div', { style: S.drawerBlock },
+          h('div', { style: S.drawerBlockTitle }, '项目周报'),
+          h('div', { style: S.groupCard, ref: projectReportAddRef },
+            projectReports.length
+              ? projectReports.map((item, index) => h('div', {
+                  key: item.path,
+                  className: 'pw-rep-group-row',
+                  style: { ...S.groupRow, alignItems: 'center', borderTop: index === 0 ? 'none' : '1px solid ' + C.border },
+                },
+                  h('div', { style: { minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 3 } },
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                      h('span', { style: { fontSize: 13, fontWeight: 600, color: C.text } }, item.name),
+                      item.name !== item.sourceName
+                        ? h('span', { style: { fontSize: 12, color: C.dim } }, item.sourceName)
+                        : null,
+                      h('span', { style: item.hasReport ? S.statusOk : S.statusDim }, item.hasReport ? '已生成' : '未生成'),
+                      item.readable === false ? h('span', { style: S.statusWarn }, '无法访问') : null,
+                    ),
+                    h('span', { style: S.groupSubPath }, item.path),
+                  ),
+                  h('button', {
+                    type: 'button',
+                    className: 'pw-rep-row-remove',
+                    style: S.rowRemoveBtn,
+                    'aria-label': '移除 ' + item.name,
+                    disabled: projectReportBusy,
+                    onClick: () => removeProjectReport(item),
+                  }, '移除'),
+                ))
+              : h('div', { style: S.groupEmpty }, '暂无项目'),
+            h('div', { style: { ...S.groupAddRow, borderTop: '1px solid ' + C.border } },
+              h('input', {
+                style: S.groupAddInput,
+                value: newProjectReportPath,
+                placeholder: '添加项目目录路径',
+                'aria-label': '项目周报目录路径',
+                spellCheck: false,
+                disabled: projectReportBusy || !status,
+                onChange: event => setNewProjectReportPath(event.target.value),
+                onKeyDown: event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !projectReportBusy && newProjectReportPath.trim()) addProjectReport()
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'pw-rep-ghost',
+                style: { height: 30, padding: '0 12px', fontSize: 12 },
+                disabled: projectReportBusy || !status || !newProjectReportPath.trim(),
+                onClick: addProjectReport,
+              }, '添加'),
+            ),
+          ),
+          note?.area === 'project-reports' ? h('div', { style: { marginTop: 8 } }, h(Notice, { note })) : null,
+        ),
+
+        workReportCandidates.length
+          ? h('div', { style: S.drawerBlockDivider },
+              h('div', { style: S.drawerBlockTitle }, '快速添加'),
+              h('div', { style: S.candidateWrap },
+                workReportCandidates.map(item => h('button', {
+                  key: item.key,
+                  type: 'button',
+                  className: 'pw-rep-candidate-chip',
+                  style: S.candidateChip,
+                  title: item.path,
+                  disabled: projectReportBusy,
+                  onClick: () => addProjectReportPath(item.path, false),
+                },
+                  h('span', { style: { color: C.dim }, 'aria-hidden': true }, '＋'),
+                  h('span', null, item.name),
+                  item.name !== item.sourceName ? h('span', { style: { fontSize: 11, color: C.dim } }, '(' + item.sourceName + ')') : null,
+                )),
+              ),
+            )
+          : null,
+      )
+
+      const renderNameGroup = (title, rows, first) => h('div', { key: title, style: first ? S.drawerBlock : S.drawerBlockDivider },
+        h('div', { style: S.drawerBlockTitle }, title),
+        rows.length
+          ? h('div', { style: S.groupCard },
+              h('div', { style: S.nameTableHead, 'aria-hidden': true },
+                h('span', null, '目录名'),
+                h('span', null, '报告名称'),
+              ),
+              rows.map((row, index) => h('label', {
+                key: row.key,
+                className: 'pw-rep-name-row pw-rep-group-row',
+                style: { ...S.nameTableRow, borderTop: index === 0 ? 'none' : '1px solid ' + C.border },
+              },
+                h('span', { style: { fontSize: 13, fontWeight: 550, color: C.text, overflowWrap: 'anywhere', minWidth: 0 } }, row.sourceName),
+                h('input', {
+                  style: S.nameTableInput,
+                  value: row.value,
+                  placeholder: row.sourceName,
+                  'aria-label': row.sourceName + '的报告名称',
+                  maxLength: 80,
+                  disabled: reportNamesBlocked,
+                  onChange: event => {
+                    const nextVal = event.target.value
+                    setReportNameDrafts(current => ({ ...current, [row.key]: nextVal }))
+                  },
+                }),
+              )),
+            )
+          : h('div', { style: S.drawerEmpty }, '暂无项目'),
+      )
+
+      const drawerNamesContent = h('div', { style: S.drawerStack },
+        !status
+          ? h('div', { style: S.drawerEmpty }, '读取中…')
+          : namingRows.length
+            ? [
+                renderNameGroup('工作', workNamingRows, true),
+                renderNameGroup('学习', studyNamingRows, false),
+              ]
+            : h('div', { style: S.drawerEmpty }, '暂无已识别项目'),
+        reportNameChanges.length
+          ? h('div', { style: S.saveBar },
+              h('span', { style: { fontSize: 12, color: C.dim } }, reportNameChanges.length + ' 项未保存'),
+              h('div', { style: { display: 'flex', gap: 8 } },
+                h('button', {
+                  type: 'button',
+                  className: 'pw-rep-ghost',
+                  disabled: reportNamesBlocked,
+                  onClick: () => setReportNameDrafts({}),
+                }, '重置'),
+                h('button', {
+                  type: 'button',
+                  style: { ...S.primary, height: 32, minWidth: 76, padding: '0 14px', fontSize: 12 },
+                  disabled: reportNamesBlocked,
+                  onClick: saveReportNames,
+                }, savingReportNames ? '保存中…' : '保存'),
+              ),
+            )
+          : null,
+        note?.area === 'report-names' ? h(Notice, { note }) : null,
+      )
+
+      const scheduleNextRuns = config.scheduleNextRuns || {}
+      const drawerSchedulesContent = h('div', { style: S.drawerStack },
+        note?.area === 'schedule' ? h(Notice, { note }) : null,
+        ['work', 'study'].map((targetScope, groupIdx) => {
+          const groupTitle = targetScope === 'work' ? '工作报告' : '学习报告'
+          return h('div', { key: targetScope, style: groupIdx === 0 ? S.drawerBlock : S.drawerBlockDivider },
+            h('div', { style: S.drawerBlockTitle }, groupTitle),
+            h('div', { style: S.groupCard },
+              PERIODS.map((p, index) => {
+                const task = config.schedules?.[targetScope]?.[p.key] || { enabled: false, cron: DEFAULT_CRONS[p.key] }
+                const rowKey = targetScope + ':' + p.key
+                const nextRunAt = Object.hasOwn(scheduleNextRuns, rowKey)
+                  ? scheduleNextRuns[rowKey]
+                  : (scope === targetScope && period === p.key ? config.schedule?.nextRunAt : null)
+                return h('div', { key: rowKey, style: { borderTop: index === 0 ? 'none' : '1px solid ' + C.border } },
+                  renderScheduleRow({
+                    rowKey,
+                    label: (targetScope === 'work' ? '工作' : '学习') + p.label,
+                    target: { scope: targetScope, period: p.key },
+                    task,
+                    nextRunAt,
+                  }),
+                )
+              }),
+            ),
+          )
+        }),
+        h('div', { style: S.drawerBlockDivider },
+          h('div', { style: S.drawerBlockTitle }, '项目周报'),
+          projectReports.length
+            ? h('div', { style: S.groupCard }, projectReports.map((item, index) => {
+                const task = item.schedule || config.projectSchedules?.[item.id] || { enabled: false, cron: DEFAULT_CRONS.weekly }
+                const rowKey = 'project:' + item.path
+                const nextRunAt = item.schedule?.nextRunAt ?? (scope === 'project' && currentProject?.path === item.path ? config.schedule?.nextRunAt : null)
+                return h('div', { key: rowKey, style: { borderTop: index === 0 ? 'none' : '1px solid ' + C.border } },
+                  renderScheduleRow({
+                    rowKey,
+                    label: item.name,
+                    sublabel: item.path,
+                    target: { scope: 'project', period: 'weekly', project: item.path },
+                    task,
+                    nextRunAt,
+                  }),
+                )
+              }))
+            : h('div', { style: S.drawerEmpty }, '暂无项目周报'),
+        ),
+      )
+
+      const drawerIOContent = h('div', { style: S.drawerStack },
+        h('div', { style: S.drawerBlock },
+          h('div', { style: S.drawerBlockTitle }, '会话来源'),
+          renderGroupedPaths({
+            rows: sources.map((item) => ({
+              key: item.id,
+              path: item.builtin ? 'dsh 会话记录' : item.path,
+              readable: item.readable,
+              inactive: item.enabled === false,
+              onRemove: () => removeSource(item),
+            })),
+            empty: '暂无来源',
+            value: newSource,
+            onChange: setNewSource,
+            onAdd: addSource,
+            placeholder: '添加来源路径',
+            ariaLabel: '会话来源路径',
+            inputBusy: blocked,
+            area: 'sources',
+            extraAction: sources.some((item) => item.kind === 'dsh')
+              ? null
+              : h('div', { style: { marginTop: 8 } },
+                  h('button', { type: 'button', className: 'pw-rep-link', disabled: blocked, onClick: addDshSource }, '添加 dsh 会话来源'),
+                ),
+          }),
+        ),
+
+        h('div', { style: S.drawerBlockDivider },
+          h('div', { style: S.drawerBlockTitle }, '保存根目录'),
+          renderGroupedPaths({
+            rows: outputs.map((item, idx) => ({
+              key: item.path,
+              path: item.path,
+              readable: item.readable,
+              badge: idx === 0 && outputs.length > 1 ? '主库' : undefined,
+              onRemove: () => removeOutput(item),
+            })),
+            empty: '暂无保存目录',
+            value: newOutput,
+            onChange: setNewOutput,
+            onAdd: addOutput,
+            placeholder: '添加保存目录路径',
+            ariaLabel: '保存根目录路径',
+            inputBusy: blocked,
+            area: 'outputs',
+          }),
+        ),
+      )
 
       return h(
         'div',
         { style: S.root, className: 'pw-panel pw-rep', 'data-preserve-controls': preservingControls ? '1' : undefined },
         h('style', null, BASE_CSS + [
-              '.pw-rep-scope{border:0;background:transparent;color:' + C.dim + ';padding:0 22px;height:28px;border-radius:7px;font:inherit;font-size:13px;cursor:pointer}',
-              '.pw-rep-scope[data-on="1"]{background:' + C.base + ';color:' + C.text + ';font-weight:500;box-shadow:0 1px 4px rgba(0,0,0,.10)}',
+              '.pw-rep-scope{border:0;background:transparent;color:' + C.dim + ';padding:0 18px;height:28px;border-radius:7px;font:inherit;font-size:13px;cursor:pointer}',
+              '.pw-rep-scope[data-on="1"]{background:' + C.base + ';color:' + C.text + ';font-weight:550;box-shadow:0 1px 3px rgba(0,0,0,.09)}',
               '.pw-rep-scope:hover{color:' + C.text + '}',
               '.pw-rep-tab{border:none;background:transparent;color:' + C.dim + ';border-radius:6px;padding:0 10px;height:28px;font-size:12px;cursor:pointer;font-family:inherit;transition:background 120ms ease,color 120ms ease}',
-              '.pw-rep-tab:hover{background:' + C.layer2 + '}',
-              '.pw-rep-tab[data-on="1"]{background:' + C.base + ';color:' + C.text + ';box-shadow:0 1px 2px rgba(0,0,0,0.08)}',
-              '.pw-rep-project-tab{display:inline-flex;align-items:center;gap:5px;max-width:220px;overflow:hidden;white-space:nowrap}',
-              '.pw-rep-project-tab[data-on="1"]{background:' + C.brand + ';color:' + C.onBrand + ';box-shadow:none}',
-              '.pw-rep-project-tab[data-on="1"]:hover{background:' + C.brand + ';color:' + C.onBrand + '}',
-              '.pw-rep-period-static{display:inline-flex;align-items:center;justify-content:center;cursor:default;pointer-events:none}',
+              '.pw-rep-tab:hover{color:' + C.text + '}',
+              '.pw-rep-tab[data-on="1"]{background:' + C.base + ';color:' + C.text + ';font-weight:550;box-shadow:0 1px 2px rgba(0,0,0,0.08)}',
+              '.pw-rep-project-tab{display:inline-flex;align-items:center;gap:6px;max-width:200px;overflow:hidden;white-space:nowrap}',
+              '.pw-rep-project-dot{width:6px;height:6px;border-radius:50%;flex:0 0 auto}',
+              '.pw-rep-project-select{height:34px;border:1px solid ' + C.border + ';background:' + C.base + ';color:' + C.text + ';border-radius:8px;padding:0 28px 0 10px;font-size:13px;font-family:inherit;cursor:pointer;max-width:240px}',
+              '.pw-rep-header-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;padding:0 14px;border:1px solid ' + C.borderStrong + ';background:' + C.base + ';color:' + C.text + ';border-radius:9px;font-size:13px;cursor:pointer;font-family:inherit;white-space:nowrap}',
+              '.pw-rep-header-btn:hover:not(:disabled){background:' + C.layer1 + '}',
+              '.pw-rep-header-settings{border-color:' + C.border + ';background:transparent;color:' + C.dim + '}',
+              '.pw-rep-header-settings:hover:not(:disabled){background:' + C.base + ';color:' + C.text + ';border-color:' + C.borderStrong + '}',
               '.pw-rep-link{border:none;background:transparent;color:' + C.brand + ';font-size:13px;cursor:pointer;padding:0;font-family:inherit;line-height:22px;display:inline-flex;align-items:center;min-height:24px}',
               '.pw-rep-link:hover{text-decoration:underline;text-underline-offset:3px}',
               '.pw-rep-link[disabled]{color:' + C.faint + ';cursor:default}',
@@ -1132,23 +1632,41 @@ window.__ModuleLoader__.load({
               '.pw-rep-nav{border:none;background:transparent;color:' + C.dim + ';width:28px;height:34px;line-height:1;font-size:14px;cursor:pointer;padding:0;border-radius:6px;font-family:inherit;display:inline-flex;align-items:center;justify-content:center}',
               '.pw-rep-nav:hover:not(:disabled){background:' + C.layer2 + ';color:' + C.text + '}',
               '.pw-rep-nav[disabled]{color:' + C.dim + ';opacity:.45;cursor:default;background:transparent}',
-              '.pw-rep-body{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;min-width:0;margin-top:10px;padding-top:16px;border-top:1px solid ' + C.border + '}',
+              '.pw-rep-body{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;min-width:0;margin-top:14px;padding-top:18px;border-top:1px solid ' + C.border + '}',
               '.pw-rep-preview-wrap{position:relative;min-width:0}',
               '.pw-rep-comment-pop{position:absolute;z-index:3;height:26px;padding:0 10px;border:1px solid ' + C.border + ';border-radius:6px;background:' + C.base + ';color:' + C.text + ';font-size:12px;font-family:inherit;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.12)}',
               '.pw-rep-comment-pop:hover{border-color:' + C.borderStrong + '}',
-              '.pw-rep-note-actions{display:flex;flex-wrap:wrap;gap:8px}',
+              '.pw-rep-note-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}',
+              '.pw-rep-text-btn:hover:not(:disabled){color:' + C.text + '!important;text-decoration:underline;text-underline-offset:3px}',
+              '.pw-rep-text-btn-danger:hover:not(:disabled){color:' + C.err + '!important}',
+              '.pw-rep-revise:hover:not(:disabled){background:' + C.layer2 + '!important}',
+              '.pw-rep-group-row:hover{background:' + C.layer1 + '}',
+              '.pw-rep-row-remove:hover:not(:disabled){color:' + C.err + '!important;border-color:' + C.borderStrong + '!important;background:' + C.base + '!important}',
+              '.pw-rep-candidate-chip:hover:not(:disabled){border-color:' + C.borderStrong + '!important;background:' + C.layer1 + '!important}',
               '.pw-rep-project-paths .pw-path-remove:not(:disabled){opacity:1;pointer-events:auto}',
               '.pw-rep[data-preserve-controls="1"] :is(.pw-rep-project-paths .pw-path-remove,button[data-keep-tone="1"]:disabled,.pw-path-add-row:has(input:not(:placeholder-shown)) .pw-path-add-button:disabled){opacity:1}',
               '.pw-rep[data-preserve-controls="1"] .pw-path-row:is(:hover,:focus-within) .pw-path-remove:disabled{opacity:1}',
               '.pw-rep[data-preserve-controls="1"] .pw-rep-nav[data-keep-tone="1"]:disabled{opacity:1}',
               '.pw-rep[data-preserve-controls="1"] .pw-rep-link[data-keep-tone="1"]:disabled{color:' + C.brand + '}',
               '.pw-rep[data-preserve-controls="1"] .pw-switch:disabled{opacity:1}',
-              '.pw-rep-rail{contain:size;min-width:0;min-height:0;overflow-y:auto;scrollbar-gutter:stable;border-left:1px solid ' + C.border + ';padding:0 8px 12px 16px;background:' + C.base + '}',
+              '.pw-rep-rail{contain:size;min-width:0;min-height:0;overflow-y:auto;scrollbar-gutter:stable;border-left:1px solid ' + C.border + ';padding:0 4px 12px 18px;background:' + C.base + '}',
               '.pw-rep-rail[data-empty="1"]{contain:none;overflow:visible;scrollbar-gutter:auto;max-height:none}',
-              '@container (max-width:840px){.pw-rep-body{grid-template-columns:minmax(0,1fr)}.pw-rep-rail{contain:none;max-height:min(28rem,60vh);border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:12px}}',
-              '.pw-rep-ghost{border:1px solid ' + C.borderStrong + ';background:' + C.base + ';color:' + C.text + ';border-radius:8px;height:32px;padding:0 14px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap}',
-              '.pw-rep-ghost:hover{background:' + C.layer1 + '}',
-              '@container (max-width:600px){.pw-rep-back{order:2;margin-right:0!important;margin-left:8px}}',
+              '@container (max-width:840px){.pw-rep-body{grid-template-columns:minmax(0,1fr)}.pw-rep-rail{contain:none;max-height:min(28rem,60vh);border-left:0;padding-left:0;border-top:1px solid ' + C.border + ';padding-top:14px}}',
+              '.pw-rep-ghost{border:1px solid ' + C.borderStrong + ';background:' + C.base + ';color:' + C.text + ';border-radius:8px;height:32px;padding:0 12px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap}',
+              '.pw-rep-ghost:hover:not(:disabled){background:' + C.layer1 + '}',
+              '.pw-rep-meta-toggle{border:none;background:transparent;color:' + C.dim + ';font-size:12px;cursor:pointer;padding:2px 6px;border-radius:6px;font-family:inherit;white-space:nowrap}',
+              '.pw-rep-meta-toggle:hover{background:' + C.layer1 + ';color:' + C.text + '}',
+              '.pw-rep-drawer-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,0.24);display:flex;justify-content:flex-end;animation:pw-rep-fade 140ms ease}',
+              '.pw-rep-drawer{width:min(720px,92vw);height:100%;background:' + C.base + ';border-left:1px solid ' + C.border + ';box-shadow:-12px 0 36px rgba(15,23,42,0.12);display:flex;flex-direction:column;min-width:0;animation:pw-rep-slide 180ms cubic-bezier(.2,.8,.2,1)}',
+              '.pw-rep-drawer-tab{border:none;background:transparent;color:' + C.dim + ';padding:10px 2px;font-size:13px;font-weight:500;cursor:pointer;position:relative;font-family:inherit;white-space:nowrap}',
+              '.pw-rep-drawer-tab:hover{color:' + C.text + '}',
+              '.pw-rep-drawer-tab[aria-selected="true"]{color:' + C.text + ';font-weight:600}',
+              '.pw-rep-drawer-tab[aria-selected="true"]::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:' + C.brand + ';border-radius:2px}',
+              '.pw-rep-drawer-close{border:none;background:transparent;color:' + C.dim + ';width:32px;height:32px;border-radius:8px;font-size:20px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}',
+              '.pw-rep-drawer-close:hover{background:' + C.layer1 + ';color:' + C.text + '}',
+              '@keyframes pw-rep-fade{from{opacity:0}to{opacity:1}}',
+              '@keyframes pw-rep-slide{from{transform:translateX(24px);opacity:.6}to{transform:translateX(0);opacity:1}}',
+              '@container (max-width:600px){.pw-rep-back{order:2;margin-right:0!important;margin-left:8px}.pw-rep-name-row{grid-template-columns:minmax(0,1fr)!important;gap:6px!important}.pw-rep-sched-row{flex-direction:column;align-items:stretch!important;gap:8px!important}}',
               '.pw-rep-annotations textarea:focus{outline:none;border-color:' + C.borderStrong + ';box-shadow:0 0 0 3px ' + C.layer1 + '}',
         ].join('\n')),
         h(
@@ -1157,37 +1675,63 @@ window.__ModuleLoader__.load({
           h('header', { style: S.header },
             h('div', { style: S.headerTop },
               h('h1', { style: S.title }, '报告'),
-              h('button', { type: 'button', style: primaryMuted ? S.primaryDisabled : S.primary, title: scope === 'project' ? '生成当前项目周报' : undefined, disabled: blocked || generateUnavailable, 'data-keep-tone': primaryMuted ? undefined : '1', onClick: generate }, busy === 'generate' ? '生成中…' : '立即生成')),
+              h('div', { style: S.headerActions },
+                h('button', {
+                  type: 'button',
+                  style: primaryMuted ? S.primaryDisabled : S.primary,
+                  title: scope === 'project' ? '生成当前项目周报' : undefined,
+                  disabled: blocked || generateUnavailable,
+                  'data-keep-tone': primaryMuted ? undefined : '1',
+                  onClick: generate,
+                }, busy === 'generate' ? '生成中…' : '立即生成'),
+                h('button', {
+                  type: 'button',
+                  ref: settingsButtonRef,
+                  className: 'pw-rep-header-btn pw-rep-header-settings',
+                  'aria-expanded': settingsOpen,
+                  'aria-controls': settingsOpen ? 'report-settings-drawer' : undefined,
+                  'aria-haspopup': 'dialog',
+                  onClick: () => openSettings(),
+                }, '设置'),
+              ),
+            ),
           ),
+
           h('div', { style: S.toolbar, className: 'pw-report-toolbar', 'aria-busy': loading },
             h('div', { style: S.filters },
               h('div', { style: S.scopeTabs, role: 'group', 'aria-label': '报告空间' }, SCOPES.map((item) =>
                 h('button', { key: item.key, type: 'button', className: 'pw-rep-scope', 'data-on': item.key === scope ? '1' : '0', 'aria-pressed': item.key === scope, onClick: () => switchScope(item.key) }, item.label),
               )),
-              scope === 'project'
-                ? h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' },
-                    h('span', { className: 'pw-rep-tab pw-rep-period-static', 'data-on': '1', 'aria-current': 'true' }, '周报'))
-                : h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' }, PERIODS.map((item) =>
+              scope !== 'project'
+                ? h('div', { style: S.tabs, role: 'group', 'aria-label': '报告周期' }, PERIODS.map((item) =>
                     h('button', { key: item.key, type: 'button', className: 'pw-rep-tab', 'data-on': item.key === period ? '1' : '0', 'aria-pressed': item.key === period, onClick: () => switchPeriod(item.key) }, item.label),
-                  )),
-              scope === 'project' && projectReports.length
-                ? h('div', { style: S.projectTabs, role: 'group', 'aria-label': '项目' }, projectReports.map((item) => {
-                    const selected = item.path === currentProject?.path
-                    return h('button', {
-                      key: item.path,
-                      type: 'button',
-                      className: 'pw-rep-tab pw-rep-project-tab',
-                      'data-on': selected ? '1' : '0',
-                      'aria-pressed': selected,
-                      'aria-current': selected ? 'true' : undefined,
-                      'aria-label': item.name,
-                      title: item.path,
-                      onClick: () => selectProject(item.path),
-                    },
-                      h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
-                    )
-                  }))
-                : null,
+                  ))
+                : projectReports.length > 4
+                  ? h('select', {
+                      className: 'pw-rep-project-select',
+                      'aria-label': '选择项目',
+                      value: currentProject?.path || '',
+                      onChange: event => selectProject(event.target.value),
+                    }, projectReports.map(item => h('option', { key: item.path, value: item.path }, item.name + (item.hasReport ? ' · 已生成' : ''))))
+                  : projectReports.length > 0
+                    ? h('div', { style: S.projectTabs, role: 'group', 'aria-label': '项目' }, projectReports.map((item) => {
+                        const selected = item.path === currentProject?.path
+                        return h('button', {
+                          key: item.path,
+                          type: 'button',
+                          className: 'pw-rep-tab pw-rep-project-tab',
+                          'data-on': selected ? '1' : '0',
+                          'aria-pressed': selected,
+                          'aria-current': selected ? 'true' : undefined,
+                          'aria-label': item.name,
+                          title: item.path,
+                          onClick: () => selectProject(item.path),
+                        },
+                          h('span', { className: 'pw-rep-project-dot', style: { background: item.hasReport ? C.ok : C.borderStrong }, 'aria-hidden': true }),
+                          h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
+                        )
+                      }))
+                    : null,
             ),
             h('div', { style: S.navGroup },
               status && !status.isCurrent
@@ -1202,308 +1746,197 @@ window.__ModuleLoader__.load({
 
           h('div', { role: 'status', style: S.screenReaderStatus }, loading && status ? '正在切换报告' : ''),
           h('div', { style: S.content, className: 'pw-report-content', 'aria-busy': loading },
+            note && !note.area && note.tone !== 'err' ? h(Notice, { note }) : null,
             note && !note.area && note.tone === 'err'
               ? h('div', { style: S.alert, className: 'pw-rep-alert' },
                   h('span', { role: 'alert', style: S.alertText }, note.text),
                   h('button', { type: 'button', className: 'pw-rep-alert-close', style: S.alertClose, 'aria-label': '关闭提示', onClick: () => setNote(null) }, '×'))
               : null,
 
-            h(Record, {
-              title: scope === 'project'
-                ? '项目周报' + (currentProject ? ' · ' + currentProject.name : '')
-                : scopeLabel + periodLabel,
-              time: hasReport ? when(status.drafts?.[0]?.at) : null,
-              status: hasReport ? (incomplete ? '数据不完整' : '已生成') : null,
-              tone: incomplete ? 'warn' : null,
-              empty: status
-                ? (scope === 'project' && !projectReports.length ? '尚未添加项目' : '本期尚未生成')
-                : '读取中…',
-              action: hasReport
-                ? h('button', { type: 'button', className: 'pw-rep-ghost', 'aria-expanded': preview, 'aria-controls': preview ? 'report-preview' : undefined, onClick: () => setPreview(!preview) }, preview ? '收起' : '预览')
-                : null,
-              stats: hasReport ? (scope === 'project' ? [
-                meta?.dailies ? { label: '项目记录', value: meta.dailies.used.length + ' 天' } : null,
-                meta?.dailies?.absent?.length ? { label: '无该项目', value: meta.dailies.absent.length + ' 天' } : null,
-                meta?.dailies?.missing?.length ? { label: '缺日报', value: meta.dailies.missing.length + ' 天', tone: 'warn' } : null,
-                meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
-              ] : [
-                period !== 'daily' && meta?.dailies ? { label: '日报', value: meta.dailies.used.length + ' 天' } : null,
-                stats ? { label: period === 'daily' ? '会话' : '会话累计', value: stats.sessions || 0 } : null,
-                stats?.errors ? { label: '报错', value: stats.errors, tone: 'err' } : null,
-                ...['dsh', 'codex', 'claude', 'alma', 'opencode', 'antigravity', 'workbuddy']
-                  .filter(name => counts?.[name])
-                  .map(name => ({ label: SOURCE_LABEL[name], value: counts[name] })),
-                meta?.durationMs != null ? { label: '耗时', value: elapsed(meta.durationMs) } : null,
-              ]) : [],
-              body: [
-                incomplete ? h('div', { role: 'alert', style: S.issues },
-                  '数据可能不完整：', [
-                    ...sourceErrors.map(item => item.message || item.error || '来源读取失败'),
-                    unreadableCount ? '有 ' + unreadableCount + ' 条会话或档案读取失败' : null,
-                  ].filter(Boolean).join('；')) : null,
-                hasReport
-                  ? h(
-                      'div',
-                      { style: S.fileRow, className: 'pw-report-file' },
-                      h('span', { style: S.filePath, }, status.filePath),
-                    )
-                  : null,
-                preview && hasReport && status.text
-                  ? h('div', { className: 'pw-rep-body' },
-                      h('div', { className: 'pw-rep-preview-wrap' },
-                        h('div', {
-                          style: S.preview,
-                          className: 'pw-rep-preview',
-                          id: 'report-preview',
-                          tabIndex: -1,
-                          ref: previewRef,
-                          onKeyUp: captureSelection,
-                          onScroll: () => setSelectionPop(null),
-                        }, h(ReportDocument, { text: status.text })),
-                        selectionPop && annotationDraft && !annotationOpen && !loading
-                          ? h('button', {
-                              type: 'button',
-                              className: 'pw-rep-comment-pop',
-                              style: { top: selectionPop.top, left: selectionPop.left },
-                              onMouseDown: (event) => event.preventDefault(),
-                              onClick: () => { setSelectionPop(null); setAnnotationOpen(true) },
-                            }, '批注')
-                          : null,
+            h('section', { style: { ...S.section, padding: '18px 24px' }, className: 'pw-panel-section pw-record', 'aria-label': recordTitle },
+              h('div', { style: S.recordBar },
+                h('div', { style: S.recordBarLeft },
+                  h('span', {
+                    style: {
+                      width: 7, height: 7, borderRadius: '50%', flex: '0 0 auto',
+                      background: !hasReport ? C.borderStrong : incomplete ? C.warn : C.ok,
+                    },
+                    'aria-hidden': true,
+                  }),
+                  h('h2', { style: S.sectionTitle }, recordTitle),
+                  hasReport
+                    ? h('span', { style: S.recordMetaInline },
+                        when(status.drafts?.[0]?.at),
+                        ' · ',
+                        h('span', { style: { color: incomplete ? C.warn : C.dim } }, incomplete ? '数据不完整' : '已生成'),
+                        summaryStats.length ? ' · ' + summaryStats.map(item => item.label + ' ' + item.value).join(' · ') : '',
+                      )
+                    : h('span', { style: S.recordMetaInline },
+                        status
+                          ? (scope === 'project' && !projectReports.length ? '尚未添加项目' : '本期尚未生成')
+                          : '读取中…',
                       ),
-                      h('div', { className: 'pw-rep-rail pw-rep-annotations', 'data-empty': !annotations.length && !annotationOpen ? '1' : undefined, ref: railRef, role: 'region', 'aria-label': '批注', tabIndex: 0 },
-                        h('div', { style: S.annotationsHead },
-                          h('span', null, '批注'),
-                          annotations.length > 0 ? h('span', { style: S.annotationCount }, annotations.length) : null,
-                          h('button', {
-                            type: 'button',
-                            className: 'pw-rep-ghost',
-                            style: S.annotationAdd,
-                            ref: addButtonRef,
-                            disabled: Boolean(busy || loading || annotationOpen || annotationBusy),
-                            'data-keep-tone': navigating && annotationAddReady ? '1' : undefined,
-                            onClick: startOverall,
-                          }, h('span', { 'aria-hidden': true }, '＋'), '整篇批注'),
-                        ),
-                        annotationDraft?.kind === 'overall' ? composer : null,
-                        pendingOverall.length ? h('div', { style: S.annotationList, className: 'pw-rep-pending-overall' }, pendingOverall.map(renderAnnotation)) : null,
-                        !pendingAnnotations.length && !annotationOpen ? h('div', { style: S.annotationEmpty },
-                              h('div', null, annotations.length ? '暂无待修改批注' : '还没有批注'),
-                              !annotations.length ? h('div', { style: S.annotationEmptyHint }, '选中正文可添加原文批注') : null,
-                            ) : null,
-                        pendingInline.length ? h('div', { style: S.annotationList, className: 'pw-rep-pending-inline' }, pendingInline.map(renderAnnotation)) : null,
-                        annotationDraft?.kind === 'inline' ? composer : null,
-                        annotations.length || annotationOpen ? h('button', {
-                          type: 'button', style: S.annotationRevise,
-                          disabled: Boolean(busy || loading || annotationBusy || annotationOpen || annotationEditing || !pendingAnnotations.length),
-                          'data-keep-tone': navigating && annotationReviseReady ? '1' : undefined,
-                          onClick: revise,
-                        }, busy === 'revise' ? '修改中…' : pendingAnnotations.length ? '按 ' + pendingAnnotations.length + ' 条批注修改报告' : '按批注修改报告') : null,
-                        historyAnnotations.length ? h('div', { style: { marginTop: 16, paddingTop: 12, borderTop: '1px solid ' + C.border } },
-                          h('button', {
-                            type: 'button', className: 'pw-rep-link', style: { width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
-                            'aria-expanded': showHistory,
-                            onClick: () => setShowHistory(value => !value),
-                          }, h('span', null, '已用于修改的批注 · ' + historyAnnotations.length), h('span', null, showHistory ? '收起' : '展开')),
-                          showHistory ? h('div', { style: S.annotationList }, historyAnnotations.map(renderAnnotation)) : null,
-                        ) : null,
-                      ),
-                    )
+                ),
+                hasReport && (recordStats.length > 0 || status.filePath)
+                  ? h('button', {
+                      type: 'button',
+                      className: 'pw-rep-meta-toggle',
+                      'aria-expanded': metaOpen,
+                      onClick: () => setMetaOpen(open => !open),
+                    }, metaOpen ? '收起详情' : '文件与统计')
                   : null,
-              ],
-            }),
+              ),
 
-            scope === 'project'
-              ? h(Section, {
-                  title: '项目',
-                  desc: '填写项目目录；项目名称用于周报标题',
-                  tools: projectReports.length > 1
-                    ? [h('button', {
-                        key: 'generate-all',
-                        type: 'button',
-                        style: S.ghost,
-                        disabled: blocked || annotationOpen || annotationEditing || annotationBusy || busy === 'generate-all',
-                        onClick: generateAll,
-                      }, busy === 'generate-all' ? '生成中…' : '生成本周全部')]
-                    : null,
-                  body: h('div', { className: 'pw-rep-project-paths', ref: projectSectionRef },
-                    projectReports.length
-                      ? h('div', { style: S.list, className: 'pw-path-list' }, projectReports.map(item => {
-                          const selected = item.path === currentProject?.path
-                          return h('div', { key: item.path, style: { ...S.pathRow, minHeight: 56 }, className: 'pw-path-row', 'data-current': selected ? '1' : undefined },
-                            h('div', { style: { ...S.pathField, flexDirection: 'column', alignItems: 'stretch', gap: 2, padding: '7px 10px 7px 12px', boxShadow: selected ? 'inset 2px 0 0 ' + C.brand : undefined }, className: 'pw-path-field' },
-                              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
-                                h('span', { style: { fontSize: 13, fontWeight: 550, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
-                                h('span', { style: { fontSize: 11, color: item.hasReport ? C.ok : C.dim, flex: '0 0 auto' } }, item.hasReport ? '已生成' : '未生成'),
-                                item.readable === false ? h('span', { style: { fontSize: 11, color: C.warn, flex: '0 0 auto' } }, '无法访问') : null,
-                              ),
-                              h('span', { style: { ...S.fieldPath, fontSize: 11, lineHeight: '18px' }, title: item.path }, item.path),
-                            ),
-                            h('button', {
-                              type: 'button',
-                              style: { ...S.fieldAction, color: C.err },
-                              className: 'pw-path-remove',
-                              'aria-label': '移除 ' + item.name,
-                              disabled: blocked || annotationOpen || annotationEditing || annotationBusy,
-                              onClick: () => removeProjectReport(item),
-                            }, '移除'),
-                          )
-                        }))
+              metaOpen && hasReport
+                ? h('div', { style: S.metaDetailBox },
+                    recordStats.length
+                      ? h('div', { style: S.statLine, className: 'pw-panel-stats' }, recordStats.map(item =>
+                          h('span', { key: item.label }, item.label, h('b', { style: { ...S.num, color: C[item.tone] || C.text } }, item.value)),
+                        ))
                       : null,
-                    h('div', { style: { ...S.pathRow, marginTop: 8 }, className: 'pw-path-row pw-path-add-row' },
-                      h('div', { style: { ...S.pathField, flexWrap: 'wrap', gap: 8, minWidth: 0 }, className: 'pw-path-field pw-path-add' },
-                        h('input', {
-                          style: { ...S.pathInput, flex: '1 1 220px' },
-                          value: newProjectPath,
-                          placeholder: '填写项目目录路径',
-                          'aria-label': '填写项目目录路径',
-                          spellCheck: false,
-                          disabled: blocked || annotationOpen || annotationEditing || annotationBusy,
-                          onChange: event => setNewProjectPath(event.target.value),
-                          onKeyDown: event => {
-                            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !blocked && newProjectPath.trim()) addProjectReport()
-                          },
-                        }),
-                        h('input', {
-                          style: { ...S.pathInput, flex: '0 1 260px', minWidth: 140, borderLeft: '1px solid ' + C.border, paddingLeft: 10 },
-                          value: newProjectName,
-                          placeholder: '项目名称（可选）',
-                          'aria-label': '项目名称',
-                          maxLength: 80,
-                          spellCheck: false,
-                          disabled: blocked || annotationOpen || annotationEditing || annotationBusy,
-                          onChange: event => setNewProjectName(event.target.value),
-                          onKeyDown: event => {
-                            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !blocked && newProjectPath.trim()) addProjectReport()
-                          },
-                        }),
-                      ),
-                      h('button', {
-                        type: 'button',
-                        className: 'pw-path-add-button',
-                        style: { ...S.fieldAction, color: C.brand },
-                        disabled: blocked || annotationOpen || annotationEditing || annotationBusy || !status || !newProjectPath.trim(),
-                        onClick: addProjectReport,
-                      }, '添加'),
+                    status.filePath
+                      ? h('div', { style: { ...S.fileRow, marginTop: recordStats.length ? 4 : 0 }, className: 'pw-report-file' },
+                          h('span', { style: S.filePath }, status.filePath),
+                        )
+                      : null,
+                  )
+                : null,
+
+              incomplete
+                ? h('div', { role: 'alert', style: { ...S.issues, marginTop: 10 } },
+                    '数据可能不完整：', [
+                      ...sourceErrors.map(item => item.message || item.error || '来源读取失败'),
+                      unreadableCount ? '有 ' + unreadableCount + ' 条会话或档案读取失败' : null,
+                    ].filter(Boolean).join('；'))
+                : null,
+
+              !hasReport && status && scope === 'project' && !projectReports.length
+                ? h('div', { style: S.emptyActionBox },
+                    h('span', { style: { fontSize: 13, color: C.dim } }, '尚未配置项目周报'),
+                    h('button', { type: 'button', className: 'pw-rep-ghost', onClick: () => openSettings('project-reports') }, '配置项目'),
+                  )
+                : null,
+
+              hasReport && status.text
+                ? h('div', { className: 'pw-rep-body' },
+                    h('div', { className: 'pw-rep-preview-wrap' },
+                      h('div', {
+                        style: S.preview,
+                        className: 'pw-rep-preview',
+                        id: 'report-preview',
+                        tabIndex: -1,
+                        ref: previewRef,
+                        onKeyUp: captureSelection,
+                        onScroll: () => setSelectionPop(null),
+                      }, h(ReportDocument, { text: status.text })),
+                      selectionPop && annotationDraft && !annotationOpen && !loading
+                        ? h('button', {
+                            type: 'button',
+                            className: 'pw-rep-comment-pop',
+                            style: { top: selectionPop.top, left: selectionPop.left },
+                            onMouseDown: (event) => event.preventDefault(),
+                            onClick: () => { setSelectionPop(null); setAnnotationOpen(true) },
+                          }, '批注')
+                        : null,
                     ),
-                    note?.area === 'projects' ? h(Notice, { note }) : null,
-                  ),
-                })
-              : h(Section, {
-                  title: scopeLabel + '项目',
-                  desc: '填写纳入当前日报的本机项目目录或同步库内的项目目录',
-                  body: h('div', { className: 'pw-rep-project-paths', ref: projectSectionRef },
-                    h(PathList, {
-                      rows: projectRoots.map(path => ({ path, readable: !config.unreadableProjectPaths?.includes(path) })),
-                      empty: !status ? '正在读取路径' : hasLegacyProjects
-                        ? '当前沿用已有项目配置，添加路径后会自动归类'
-                        : '尚未添加路径',
-                      onRemove: removeProjectPath, busy: blocked,
-                    }),
-                    h(AddRow, {
-                      value: newProjectPath, onChange: setNewProjectPath,
-                      onAdd: addProjectPath, placeholder: '填写项目目录路径', busy: blocked || !status,
-                    }),
-                    note?.area === 'projects' ? h(Notice, { note }) : null,
-                  ),
-                }),
-
-            scope !== 'project' || currentProject
-              ? h(Section, {
-                  title: '定时任务',
-                  meta: schedule.enabled && schedule.nextRunAt
-                    ? '下次运行：' + when(schedule.nextRunAt)
-                    : null,
-                  body: note?.area === 'schedule' ? h(Notice, { note }) : null,
-                  tools: [
-                    h('input', {
-                      key: 'cron',
-                      type: 'text',
-                      style: S.cron,
-                      value: cronInput,
-                      placeholder: DEFAULT_CRONS[period],
-                      spellCheck: false,
-                      disabled: blocked,
-                      onChange: (event) => setCronDraft({ selection: cronSelection, value: event.target.value }),
-                      onBlur: (event) => {
-                        if (event.relatedTarget?.getAttribute('role') !== 'switch') commitCron()
-                      },
-                      onKeyDown: (event) => {
-                        if (event.key === 'Enter') event.currentTarget.blur()
-                      },
-                      'aria-label': 'cron 表达式',
-                    }),
-                    h(Switch, { key: 'switch', checked: schedule.enabled, disabled: blocked, onChange: toggleSchedule }),
-                  ],
-                })
-              : null,
-
-            h('details', { style: S.settings },
-              h('summary', { style: S.settingsSummary }, '来源与存储设置'),
-              h(Section, {
-                title: '会话来源',
-                desc: '添加本机会话目录、数据库文件或 Git 同步库',
-                body: h(
-                  'div',
-                  null,
-                  h(PathList, {
-                    busy: blocked,
-                    rows: sources.map((item) => ({
-                      key: item.id,
-                      path: item.builtin ? 'dsh 会话记录' : item.path,
-                      readable: item.readable,
-                      inactive: item.enabled === false,
-                      onRemove: () => removeSource(item),
-                    })),
-                    empty: '尚未添加会话来源',
-                  }),
-                  h(AddRow, {
-                    value: newSource,
-                    placeholder: '填写会话目录、数据库文件或同步库路径',
-                    busy: blocked,
-                    onChange: setNewSource,
-                    onAdd: addSource,
-                  }),
-                  sources.some((item) => item.kind === 'dsh')
-                    ? null
-                    : h(
-                        'div',
-                        { style: { marginTop: 8 } },
-                        h('button', { type: 'button', className: 'pw-rep-link', disabled: blocked, onClick: addDshSource }, '添加 dsh 会话来源'),
+                    h('div', { className: 'pw-rep-rail pw-rep-annotations', 'data-empty': !annotations.length && !annotationOpen ? '1' : undefined, ref: railRef, role: 'region', 'aria-label': '批注', tabIndex: 0 },
+                      h('div', { style: S.annotationsHead },
+                        h('span', { style: { fontWeight: 550, color: C.text } }, '批注'),
+                        annotations.length > 0 ? h('span', { style: S.annotationCount }, annotations.length) : null,
+                        h('button', {
+                          type: 'button',
+                          className: 'pw-rep-ghost',
+                          style: S.annotationAdd,
+                          ref: addButtonRef,
+                          disabled: Boolean(busy || loading || annotationOpen || annotationBusy),
+                          'data-keep-tone': navigating && annotationAddReady ? '1' : undefined,
+                          onClick: startOverall,
+                        }, h('span', { 'aria-hidden': true }, '＋'), '整篇批注'),
                       ),
-                  note?.area === 'sources' ? h(Notice, { note }) : null,
-                ),
-              }),
-
-              h(Section, {
-                title: '保存根目录',
-                desc: '分别保存到 work / study / projects；首个目录为主要位置',
-                body: h(
-                  'div',
-                  null,
-                  h(PathList, {
-                    busy: blocked,
-                  rows: outputs.map((item) => ({
-                      key: item.path,
-                      path: item.path,
-                      readable: item.readable,
-                      onRemove: () => removeOutput(item),
-                    })),
-                    empty: '尚未设置共用保存根目录',
-                  }),
-                  h(AddRow, {
-                    value: newOutput,
-                    placeholder: '输入报告输出文件夹绝对路径',
-                    busy: blocked,
-                    onChange: setNewOutput,
-                    onAdd: addOutput,
-                  }),
-                  note?.area === 'outputs' ? h(Notice, { note }) : null,
-                ),
-              }),
+                      annotationDraft?.kind === 'overall' ? composer : null,
+                      pendingOverall.length ? h('div', { style: S.annotationList, className: 'pw-rep-pending-overall' }, pendingOverall.map(renderAnnotation)) : null,
+                      !pendingAnnotations.length && !annotationOpen ? h('div', { style: S.annotationEmpty },
+                            h('div', null, annotations.length ? '暂无待修改批注' : '还没有批注'),
+                            !annotations.length ? h('div', { style: S.annotationEmptyHint }, '选中正文可添加原文批注') : null,
+                          ) : null,
+                      pendingInline.length ? h('div', { style: S.annotationList, className: 'pw-rep-pending-inline' }, pendingInline.map(renderAnnotation)) : null,
+                      annotationDraft?.kind === 'inline' ? composer : null,
+                      annotations.length || annotationOpen ? h('button', {
+                        type: 'button',
+                        className: 'pw-rep-revise',
+                        style: S.annotationRevise,
+                        disabled: Boolean(busy || loading || annotationBusy || annotationOpen || annotationEditing || !pendingAnnotations.length),
+                        'data-keep-tone': navigating && annotationReviseReady ? '1' : undefined,
+                        onClick: revise,
+                      }, busy === 'revise' ? '修改中…' : pendingAnnotations.length ? '按 ' + pendingAnnotations.length + ' 条批注修改报告' : '按批注修改报告') : null,
+                      historyAnnotations.length ? h('div', { style: { marginTop: 16, paddingTop: 12, borderTop: '1px solid ' + C.border } },
+                        h('button', {
+                          type: 'button', className: 'pw-rep-link', style: { width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
+                          'aria-expanded': showHistory,
+                          onClick: () => setShowHistory(value => !value),
+                        }, h('span', null, '已用于修改的批注 · ' + historyAnnotations.length), h('span', null, showHistory ? '收起' : '展开')),
+                        showHistory ? h('div', { style: S.annotationList }, historyAnnotations.map(renderAnnotation)) : null,
+                      ) : null,
+                    ),
+                  )
+                : null,
             ),
           ),
-          note && !note.area && note.tone !== 'err' ? h(Notice, { note }) : null,
         ),
+
+        settingsOpen
+          ? h('div', {
+              className: 'pw-rep-drawer-backdrop',
+              onMouseDown: (event) => {
+                if (event.target === event.currentTarget) closeSettings()
+              },
+            },
+            h('aside', {
+              id: 'report-settings-drawer',
+              className: 'pw-rep-drawer',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': '报告设置',
+            },
+              h('div', { style: S.drawerHeader },
+                h('div', { style: S.drawerHeaderTop },
+                  h('h2', { style: S.drawerTitle }, '报告设置'),
+                  h('button', {
+                    type: 'button',
+                    ref: drawerCloseRef,
+                    className: 'pw-rep-drawer-close',
+                    'aria-label': '关闭设置',
+                    onClick: closeSettings,
+                  }, '×'),
+                ),
+                h('div', { style: S.drawerTabs, role: 'tablist', 'aria-label': '设置分类' },
+                  SETTINGS_TABS.map((tab, index) => h('button', {
+                    key: tab.key,
+                    type: 'button',
+                    role: 'tab',
+                    className: 'pw-rep-drawer-tab',
+                    'aria-selected': settingsTab === tab.key,
+                    tabIndex: settingsTab === tab.key ? 0 : -1,
+                    onClick: () => setSettingsTab(tab.key),
+                    onKeyDown: (event) => {
+                      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+                      event.preventDefault()
+                      const nextIndex = (index + (event.key === 'ArrowRight' ? 1 : -1) + SETTINGS_TABS.length) % SETTINGS_TABS.length
+                      setSettingsTab(SETTINGS_TABS[nextIndex].key)
+                    },
+                  }, tab.label)),
+                ),
+              ),
+              h('div', { style: S.drawerBody, role: 'tabpanel' },
+                settingsTab === 'scopes' ? drawerScopesContent
+                  : settingsTab === 'project-reports' ? drawerProjectReportsContent
+                    : settingsTab === 'names' ? drawerNamesContent
+                      : settingsTab === 'schedules' ? drawerSchedulesContent
+                        : drawerIOContent,
+              ),
+            ),
+          )
+          : null,
       )
     }
 
@@ -1511,15 +1944,22 @@ window.__ModuleLoader__.load({
     const S = {
       ...BASE_STYLES,
       content: { display: 'block' },
+      headerActions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
       screenReaderStatus: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' },
       scopeTabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 8, background: C.layer2 },
-      toolbar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '0 0 20px' },
-      filters: { display: 'inline-flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', minWidth: 0 },
+      toolbar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '0 0 18px' },
+      filters: { display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', minWidth: 0 },
       tabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 9, background: C.layer2 },
+      miniTabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 2, borderRadius: 8, background: C.layer2 },
       projectTabs: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: 3, borderRadius: 9, background: C.layer2, maxWidth: '100%', flexWrap: 'wrap' },
       navGroup: { display: 'inline-flex', alignItems: 'center', gap: 4 },
       dateText: { fontSize: 14, fontWeight: 500, color: C.text, letterSpacing: '-0.01em' },
       weekday: { fontSize: 12, color: C.dim },
+      recordBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px 16px', flexWrap: 'wrap' },
+      recordBarLeft: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 },
+      recordMetaInline: { fontSize: 12, color: C.dim, lineHeight: '22px' },
+      metaDetailBox: { marginTop: 10, padding: '10px 12px', borderRadius: 8, background: C.layer1, display: 'flex', flexDirection: 'column', gap: 4 },
+      emptyActionBox: { marginTop: 14, paddingTop: 14, borderTop: '1px solid ' + C.border, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' },
       fileRow: { display: 'flex', alignItems: 'center', gap: '4px 16px', flexWrap: 'wrap' },
       filePath: { flex: '1 1 220px', minWidth: 0, fontSize: 12, color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 20 + 'px' },
       preview: { borderRadius: 10, background: C.base, padding: '0 8px 12px 0' },
@@ -1533,6 +1973,7 @@ window.__ModuleLoader__.load({
       annotationInput: { display: 'block', width: '100%', border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 8, padding: '6px 8px', fontSize: 13, fontFamily: 'inherit', lineHeight: 1.5, boxSizing: 'border-box', resize: 'vertical' },
       annotationActions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, justifyContent: 'flex-end' },
       annotationAction,
+      annotationTextAction: { border: 'none', background: 'transparent', color: C.dim, fontSize: 12, padding: '2px 0', cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' },
       annotationSave: { ...annotationAction, color: C.brand },
       annotationFooter: { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginTop: 4 },
       annotationDelete: { flexShrink: 0, whiteSpace: 'nowrap', border: '1px solid ' + C.err, borderRadius: 7, background: C.base, color: C.err, fontSize: 12, padding: '0 10px', height: 28, cursor: 'pointer', fontFamily: 'inherit' },
@@ -1540,14 +1981,48 @@ window.__ModuleLoader__.load({
       annotationEmpty: { padding: '16px 8px', textAlign: 'center', fontSize: 12, color: C.dim, lineHeight: 1.8 },
       annotationEmptyHint: { fontSize: 11, color: C.dim, marginTop: 4 },
       annotationList: { display: 'grid', gap: 8, marginTop: 4 },
-      annotationItem: { padding: '10px 12px', borderRadius: 10, border: '1px solid ' + C.border, background: C.base, display: 'grid', gap: 8 },
+      annotationItem: { padding: '10px 12px', borderRadius: 10, border: '1px solid ' + C.border, background: C.base, display: 'grid', gap: 6 },
       annotationQuote: { width: '100%', border: 'none', background: 'transparent', padding: 0, textAlign: 'left', fontFamily: 'inherit', fontSize: 12, color: C.dim, lineHeight: 1.7, cursor: 'pointer', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' },
       annotationNote: { fontSize: 13, color: C.text, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
       annotationMeta: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, fontSize: 11, color: C.dim },
       annotationError: { fontSize: 12, color: C.text, lineHeight: 1.6, marginTop: 6, borderLeft: '2px solid ' + C.err, paddingLeft: 8 },
-      annotationTag: { fontSize: 11, color: C.text, background: C.layer2, borderRadius: 999, padding: '1px 6px', lineHeight: '16px' },
+      annotationTag: { fontSize: 11, color: C.dim, background: C.layer1, borderRadius: 999, padding: '1px 7px', lineHeight: '16px' },
       annotationAdd: { marginLeft: 'auto', height: 28, padding: '0 10px', border: '1px solid ' + C.border, borderRadius: 7, background: C.base, color: C.text, fontSize: 12, lineHeight: 1, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 4 },
-      annotationRevise: { ...BASE_STYLES.primary, marginTop: 12, width: '100%', minWidth: 0, minHeight: 34, height: 'auto', padding: '6px 10px', whiteSpace: 'normal' },
+      annotationRevise: { marginTop: 12, width: '100%', minWidth: 0, minHeight: 36, height: 'auto', padding: '7px 12px', borderRadius: 9, border: '1px solid ' + C.borderStrong, background: C.layer1, color: C.text, fontSize: 13, fontWeight: 550, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'normal' },
+      drawerHeader: { padding: '20px 28px 0', borderBottom: '1px solid ' + C.border, flexShrink: 0, background: C.base },
+      drawerHeaderTop: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14 },
+      drawerTitle: { margin: 0, fontSize: 17, fontWeight: 650, color: C.text, letterSpacing: '-0.01em' },
+      drawerTabs: { display: 'flex', gap: 24, alignItems: 'center', overflowX: 'auto' },
+      drawerBody: { flex: 1, overflowY: 'auto', padding: '24px 28px 36px', minHeight: 0 },
+      drawerStack: { display: 'flex', flexDirection: 'column', gap: 20 },
+      drawerBlock: { display: 'flex', flexDirection: 'column', gap: 10 },
+      drawerBlockDivider: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 20, borderTop: '1px solid ' + C.border },
+      drawerBlockTitle: { fontSize: 13, fontWeight: 600, color: C.text, lineHeight: '20px' },
+      drawerEmpty: { fontSize: 12, color: C.dim, padding: '14px 16px', borderRadius: 10, border: '1px solid ' + C.border, background: C.layer1, lineHeight: 1.6 },
+      groupCard: { border: '1px solid ' + C.border, borderRadius: 10, background: C.base, overflow: 'hidden' },
+      groupRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '11px 14px', minWidth: 0, transition: 'background 120ms ease' },
+      groupRowMain: { display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, flexWrap: 'wrap' },
+      groupPathText: { fontSize: 13, lineHeight: '20px', color: C.text, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', overflowWrap: 'anywhere', minWidth: 0 },
+      groupSubPath: { fontSize: 12, lineHeight: '18px', color: C.dim, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', overflowWrap: 'anywhere' },
+      groupEmpty: { padding: '14px 16px', fontSize: 12, color: C.dim, lineHeight: 1.7 },
+      groupAddRow: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px 8px 14px', background: C.layer1 },
+      groupAddInput: { flex: 1, minWidth: 0, border: 'none', background: 'transparent', color: C.text, padding: 0, height: 30, fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', outline: 'none' },
+      rowRemoveBtn: { flexShrink: 0, height: 28, padding: '0 10px', borderRadius: 6, border: '1px solid ' + C.border, background: C.base, color: C.dim, fontSize: 12, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' },
+      statusDim: { fontSize: 12, color: C.dim, flexShrink: 0 },
+      statusOk: { fontSize: 12, color: C.ok, flexShrink: 0 },
+      statusWarn: { fontSize: 12, color: C.warn, flexShrink: 0 },
+      candidateWrap: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+      candidateChip: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 32, padding: '0 12px', borderRadius: 8, border: '1px solid ' + C.border, background: C.base, color: C.text, fontSize: 12, fontFamily: 'inherit', cursor: 'pointer', transition: 'background 120ms ease, border-color 120ms ease' },
+      nameTableHead: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.05fr)', gap: 16, padding: '9px 14px', background: C.layer1, borderBottom: '1px solid ' + C.border, fontSize: 12, color: C.dim },
+      nameTableRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.05fr)', gap: 16, alignItems: 'center', padding: '10px 14px', borderTop: '1px solid ' + C.border },
+      nameTableInput: { width: '100%', minWidth: 0, height: 34, padding: '0 10px', border: '1px solid ' + C.border, borderRadius: 7, background: C.base, color: C.text, fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' },
+      saveBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 14px', borderRadius: 10, background: C.layer1, border: '1px solid ' + C.border, marginTop: 6 },
+      schedRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, padding: '11px 14px', background: C.base },
+      schedInfo: { minWidth: 0, flex: 1 },
+      schedLabel: { fontSize: 13, fontWeight: 550, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      schedMeta: { fontSize: 11, color: C.dim, marginTop: 2 },
+      schedControls: { display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 },
+      schedCron: { border: '1px solid ' + C.border, background: C.layer1, color: C.text, borderRadius: 7, padding: '0 10px', height: 32, width: 144, fontSize: 12, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', boxSizing: 'border-box' },
       doc: { fontSize: 14, lineHeight: 1.85, color: C.text, wordBreak: 'break-word', overflowWrap: 'anywhere' },
       docH1: { fontSize: 24, lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em', marginTop: 0, marginBottom: 24 },
       docH2: { fontSize: 17, lineHeight: 1.5, fontWeight: 650, color: C.text, marginTop: 28, marginBottom: 10 },

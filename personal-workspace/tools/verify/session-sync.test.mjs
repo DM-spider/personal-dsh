@@ -424,9 +424,9 @@ test('reports combine manually mapped Windows and Mac paths under one project na
   const study = await invoke('/report/generate', { scope: 'study', period: 'daily' })
   assert.equal(study.meta.stats.sessions, 1)
   assert.deepEqual(study.meta.projects, { 学习笔记: 1 })
-  model = { async *stream(input) { modelInputs.push(input.messages[0].content[0].text); yield { type: 'text-delta', text: '### 漏损智能体：漏损分析\n1. 完成分析模块。\n\n产出：分析模块。' }; yield { type: 'finish', reason: { kind: 'stop' } } } }
+  model = { async *stream(input) { modelInputs.push(input.messages[0].content[0].text); yield { type: 'text-delta', text: '### P1：漏损分析\n1. 完成分析模块。\n\n产出：分析模块。' }; yield { type: 'finish', reason: { kind: 'stop' } } } }
   assert.equal((await invoke('/report/generate', { scope: 'work', period: 'daily' })).meta.model.fallback, false)
-  assert.match(modelInputs[0], /\[项目\] 漏损智能体\n/)
+  assert.match(modelInputs[0], /^P1 = 漏损智能体\n[\s\S]*\[项目\] P1\n/)
   assert.doesNotMatch(modelInputs[0], /\[分类\]|项目名：/)
   const before = await readFile(file, 'utf8')
   for (const patch of [

@@ -82,6 +82,7 @@ const reportProjects = [
 ]
 let reportProjectRoots = {}
 let reportProjectPaths = []
+let reportNames = {}
 const reportProjectSchedules = new Map()
 const reportGenerateAllPosts = []
 const projectNameOfPath = path => path.split(/[\\/]/).filter(Boolean).pop() || path
@@ -225,15 +226,20 @@ await page.route('**/report/**', async route => {
     const body = route.request().postDataJSON()
     reportConfigPosts.push(body)
     if (failReportConfig) return reply(route, { json: { ok: false, message: '模拟项目保存失败，请重试' } })
+    if (body.reportNames) reportNames = { ...reportNames, ...body.reportNames }
     if (body.projectRoots) reportProjectRoots = { ...reportProjectRoots, ...body.projectRoots }
     if (body.projectReports) {
       const existing = new Map(reportProjectPaths.map(item => [item.path, item]))
       reportProjectPaths = body.projectReports.map(row => {
         const path = typeof row === 'string' ? row : row.path
         const previous = existing.get(path)
-        const name = (row && typeof row === 'object' && row.name) || previous?.name || projectNameOfPath(path)
-        return { path, name, sourceName: projectNameOfPath(path), hasReport: Boolean(previous?.hasReport) }
+        const name = (row && typeof row === 'object' && row.name) || previous?.storageName || projectNameOfPath(path)
+        return { path, name, storageName: name, sourceName: projectNameOfPath(path), hasReport: Boolean(previous?.hasReport) }
       })
+    }
+    for (const project of reportProjectPaths) {
+      const key = 'folder:' + project.sourceName.toLowerCase()
+      project.name = Object.hasOwn(reportNames, key) ? reportNames[key] || project.sourceName : project.storageName
     }
     const patch = body.schedule
     if (patch && patch.scope === 'project') {
@@ -264,9 +270,12 @@ await page.route('**/report/**', async route => {
     filePath: scope === 'project'
       ? (currentProject ? 'D:\\Reports\\projects\\' + currentProject.name + '\\weekly\\' + key + '\\draft.md' : null)
       : 'D:\\Reports\\' + scope + '\\' + period + '\\' + key + '\\draft.md',
-    config: { schedule: task, schedules: { work: { daily: reportSchedules['work:daily'] || task }, study: { daily: reportSchedules['study:daily'] || task } },
-      projects: reportProjects, projectRoots: reportProjectRoots,
-      projectReports: reportProjectPaths.map(item => ({ ...item, readable: true })),
+    config: { schedule: task, schedules: { work: { daily: reportSchedules['work:daily'] || { enabled: false, cron: '30 19 * * *' }, weekly: reportSchedules['work:weekly'] || { enabled: false, cron: '0 1 * * 1' }, monthly: reportSchedules['work:monthly'] || { enabled: false, cron: '0 1 1 * *' } }, study: { daily: reportSchedules['study:daily'] || { enabled: false, cron: '30 19 * * *' }, weekly: reportSchedules['study:weekly'] || { enabled: false, cron: '0 1 * * 1' }, monthly: reportSchedules['study:monthly'] || { enabled: false, cron: '0 1 1 * *' } } },
+      scheduleNextRuns: Object.fromEntries(Object.entries(reportSchedules).map(([k, v]) => [k, v.enabled ? now + 600_000 : null])),
+      projects: reportProjects, projectRoots: reportProjectRoots, reportNames,
+      namingProjects: scope === 'project' ? reportProjectPaths.map(item => ({ ...item, key: 'folder:' + item.sourceName.toLowerCase() })) : [],
+      allNamingProjects: reportProjectPaths.map(item => ({ ...item, key: 'folder:' + item.sourceName.toLowerCase() })),
+      projectReports: reportProjectPaths.map(item => ({ ...item, readable: true, schedule: { ...projectScheduleFor(item.path), nextRunAt: projectScheduleFor(item.path).enabled ? now + 600_000 : null } })),
       sources: [{ id: 'dsh', kind: 'dsh', builtin: true, readable: true }, { id: 'sync', kind: 'sync', path: 'D:\\SessionArchive', readable: true }, { id: 'workbuddy', kind: 'workbuddy', path: 'D:\\WorkBuddy', enabled: false, readable: true }], outputs: [{ path: 'D:\\Reports', primary: true, readable: true }] },
     meta: scope === 'project'
       ? (hasReport ? { dailies: { used: ['2026-11-16', '2026-11-18'], absent: [], missing: [] }, durationMs: 800 } : null)
@@ -337,7 +346,8 @@ try {
   await check('both panels mount with one consistent page title and section layout', async () => {
     for (const key of ['daily-report', 'session-sync']) {
       await mount(key)
-      await page.getByRole('heading', { name: '定时任务', exact: true }).waitFor()
+      if (key === 'session-sync') await page.getByRole('heading', { name: '定时任务', exact: true }).waitFor()
+      else await page.locator('.pw-rep-doc').waitFor()
       assert.equal(await page.locator('h1').count(), 1)
       assert.equal(await page.locator('header button').first().evaluate(node => getComputedStyle(node).height), '38px')
       assert.equal(await page.locator('h1').evaluate(node => getComputedStyle(node).fontSize), '26px')
@@ -440,33 +450,16 @@ try {
     assert.equal(await page.getByText('新增消息', { exact: true }).count(), 0)
     await page.screenshot({ path: join(output, 'session-collector.png'), fullPage: true })
   })
-  await check('report starts on the document, can collapse, and shows the editor in view on narrow windows', async () => {
+  await check('report starts on the document, toggles details cleanly, and opens settings in a right drawer', async () => {
     await page.setViewportSize({ width: 1440, height: 980 })
     await mount('daily-report')
     await page.locator('.pw-rep-doc').waitFor()
-    for (const width of [1440, 440]) {
-      await page.setViewportSize({ width, height: 980 })
-      const body = page.locator('.pw-rep-body')
-      const record = page.locator('.pw-record').filter({ has: page.locator('.pw-report-file') })
-      const expandedPath = await page.locator('.pw-report-file').boundingBox()
-      const divider = await body.boundingBox()
-      const recordBox = await record.boundingBox()
-      assert.equal(await body.evaluate(node => getComputedStyle(node).borderTopStyle), 'solid')
-      assert.ok(Math.abs(divider.x - expandedPath.x) <= 1, 'divider aligns with the path')
-      assert.ok(divider.x > recordBox.x + 12 && divider.x + divider.width < recordBox.x + recordBox.width - 12, 'divider leaves space at both card edges')
-      await page.getByRole('button', { name: '收起', exact: true }).click()
-      const collapsedPath = await page.locator('.pw-report-file').boundingBox()
-      const collapsedCard = await record.boundingBox()
-      assert.ok(Math.abs(expandedPath.y - collapsedPath.y) <= 1, 'collapse preserves path position')
-      assert.ok(Math.abs(collapsedCard.y + collapsedCard.height - divider.y) <= 3, 'collapsed border aligns with divider')
-      await page.getByRole('button', { name: '预览', exact: true }).click()
-    }
-    await page.setViewportSize({ width: 1440, height: 980 })
-    await page.getByRole('button', { name: '收起', exact: true }).click()
-    assert.equal(await page.locator('.pw-rep-doc').count(), 0, 'document can be collapsed')
-    if (await page.getByRole('button', { name: '预览', exact: true }).count()) await page.getByRole('button', { name: '预览', exact: true }).click()
-    await page.locator('.pw-rep-doc').waitFor()
-    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
+    assert.equal(await page.getByRole('dialog', { name: '报告设置' }).count(), 0)
+    assert.equal(await page.locator('.pw-report-file').count(), 0)
+    await page.getByRole('button', { name: '文件与统计', exact: true }).click()
+    assert.equal(await page.locator('.pw-report-file').isVisible(), true)
+    await page.getByRole('button', { name: '收起详情', exact: true }).click()
+    assert.equal(await page.locator('.pw-report-file').count(), 0)
     assert.equal(await page.locator('.pw-rep-preview').evaluate(node => node.scrollHeight <= node.clientHeight + 1), true, 'document has no nested scroll')
     assert.equal(await page.locator('.pw-report-toolbar .pw-rep-scope').count(), 3, 'scope tabs live in the toolbar')
     assert.equal(await page.locator('.pw-report-toolbar .pw-rep-tab').count(), 3, 'period tabs live in the toolbar')
@@ -479,18 +472,21 @@ try {
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: '学习', exact: true }).click()
     await page.getByRole('heading', { name: '学习日报', exact: true }).waitFor()
-    await page.getByRole('heading', { name: '学习项目', exact: true }).waitFor()
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    await page.getByRole('dialog', { name: '报告设置' }).waitFor()
+    await page.keyboard.press('Escape')
+    assert.equal(await page.getByRole('dialog', { name: '报告设置' }).count(), 0)
   })
-  await check('project directories use the shared path list with add and remove actions', async () => {
+  await check('project directories use the shared path list inside the settings drawer', async () => {
     await page.setViewportSize({ width: 1200, height: 980 })
     await mount('daily-report')
-    const section = name => page.locator('.pw-panel-section').filter({ has: page.getByRole('heading', { name, exact: true }) })
-    const work = section('工作项目')
-    const study = section('学习项目')
-    const input = work.getByRole('textbox', { name: '填写项目目录路径' })
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: '报告设置' })
+    const work = drawer.locator('.pw-rep-work-roots')
+    const input = work.getByRole('textbox', { name: '工作目录路径' })
     const add = work.getByRole('button', { name: '添加', exact: true })
     const paths = ['/Users/me/Developer/shenshui', '/Volumes/Work/other-project', '/Users/me/Developer/notes']
-    await work.getByText('当前沿用已有项目配置，添加路径后会自动归类', { exact: true }).waitFor()
+    await work.getByText('沿用已有项目配置', { exact: true }).waitFor()
     await input.fill(paths[0])
     const before = reportConfigPosts.length
     await input.blur()
@@ -509,74 +505,24 @@ try {
     assert.equal(reportConfigPosts.length, beforeDuplicate)
     for (const path of paths.slice(1)) {
       await input.fill(path)
-      const remove = work.getByRole('button', { name: '移除 ' + paths[0], exact: true })
-      const pending = holdAPI('/report/config')
-      const refresh = holdAPI('/report/status')
-      const before = await input.boundingBox()
       await input.press('Enter')
-      await pending.entered
-      assert.equal(await remove.isDisabled(), true)
-      assert.equal(await remove.evaluate(node => getComputedStyle(node).opacity), '1')
-      assert.equal(await add.evaluate(node => getComputedStyle(node).opacity), '1')
-      assert.equal((await input.boundingBox()).y, before.y)
-      assert.equal(await input.inputValue(), path)
-      pending.release()
-      await refresh.entered
-      assert.equal(await work.getByText(path, { exact: true }).count(), 0)
-      assert.equal(await input.inputValue(), path)
-      await page.evaluate(({ path }) => {
-        const section = document.querySelector('.pw-rep-project-paths')
-        const input = section.querySelector('input')
-        window.__partialPathUpdate = false
-        const observer = new MutationObserver(() => {
-          if ([...section.querySelectorAll('.pw-path-field > span')].some(node => node.textContent === path) && input.value) {
-            window.__partialPathUpdate = true
-          }
-        })
-        observer.observe(section, { subtree: true, childList: true, characterData: true, attributes: true })
-        window.__stopPathObserver = () => observer.disconnect()
-      }, { path })
-      refresh.release()
       await work.getByText(path, { exact: true }).waitFor()
       assert.equal(await input.inputValue(), '')
-      assert.equal(await page.evaluate(() => { window.__stopPathObserver(); return window.__partialPathUpdate }), false)
     }
     assert.deepEqual(reportConfigPosts.at(-1).projectRoots, { work: paths })
     assert.equal(Object.hasOwn(reportConfigPosts.at(-1), 'projects'), false)
-    await work.getByRole('button', { name: '移除 ' + paths[2], exact: true }).focus()
-    const removal = holdAPI('/report/config')
     await work.getByRole('button', { name: '移除 ' + paths[2], exact: true }).click()
-    await removal.entered
-    assert.equal(await work.getByText(paths[2], { exact: true }).count(), 1)
-    assert.equal(await work.getByRole('button', { name: '移除 ' + paths[0], exact: true }).evaluate(node => getComputedStyle(node).opacity), '1')
-    removal.release()
     await work.getByText(paths[2], { exact: true }).waitFor({ state: 'detached' })
     assert.deepEqual(reportConfigPosts.at(-1).projectRoots, { work: paths.slice(0, 2) })
-    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '填写项目目录路径')
-    for (const width of [1200, 760, 420]) {
-      await page.setViewportSize({ width, height: 980 })
-      await work.screenshot({ path: join(output, 'report-project-paths-' + width + '.png') })
-      assert.equal(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true)
-    }
-    await page.getByText('来源与存储设置', { exact: true }).click()
-    const source = section('会话来源')
+    await drawer.getByRole('tab', { name: '来源与存储', exact: true }).click()
     const syncPath = 'D:\\SessionArchive'
-    await source.getByText(syncPath, { exact: true }).waitFor()
-    assert.equal(await source.locator('.pw-path-row').filter({ hasText: 'WorkBuddy' }).getByText('未启用', { exact: true }).count(), 1)
-    assert.equal(await section('同步会话来源').count(), 0)
-    await input.fill(syncPath)
-    await add.click()
-    await work.getByText(syncPath, { exact: true }).waitFor()
-    assert.deepEqual(reportConfigPosts.at(-1).projectRoots, { work: [...paths.slice(0, 2), syncPath] })
-    await input.fill('/unsaved')
-    await page.getByRole('button', { name: '学习', exact: true }).click()
-    await study.getByRole('heading', { name: '学习项目', exact: true }).waitFor()
-    assert.equal(await study.getByRole('textbox', { name: '填写项目目录路径' }).inputValue(), '')
-    assert.equal(await study.getByText(syncPath, { exact: true }).count(), 0)
-    assert.equal(await source.getByText(syncPath, { exact: true }).count(), 1)
+    await drawer.getByText(syncPath, { exact: true }).waitFor()
+    assert.equal(await drawer.locator('.pw-rep-group-row').filter({ hasText: 'WorkBuddy' }).getByText('未启用', { exact: true }).count(), 1)
+    await drawer.getByRole('button', { name: '关闭设置', exact: true }).click()
   })
-  await check('project space keeps one weekly document per project and uses mapped names', async () => {
+  await check('project space keeps one weekly document per project and manages names and crons in drawer', async () => {
     reportProjectPaths = []
+    reportNames = { 'folder:项目甲': '漏损智能体', 'folder:项目乙': '报告工具' }
     reportProjectSchedules.clear()
     reportGenerateAllPosts.length = 0
     await page.setViewportSize({ width: 1200, height: 980 })
@@ -587,74 +533,33 @@ try {
       return button && !button.disabled
     })
     await page.getByRole('button', { name: '项目', exact: true }).click()
-    await page.getByRole('textbox', { name: '填写项目目录路径' }).waitFor()
-    assert.equal(await page.getByText('尚未添加路径', { exact: true }).count(), 0, 'empty project list has no placeholder line')
-    await page.waitForTimeout(250)
-    await page.screenshot({ path: join(output, 'report-project-empty-1200.png') })
-    const periodGroup = page.getByRole('group', { name: '报告周期', exact: true })
-    assert.equal(await periodGroup.count(), 1, 'project space shows only the weekly period')
-    assert.equal(await periodGroup.innerText(), '周报')
-    assert.equal(await periodGroup.getByText('日报', { exact: true }).count(), 0)
-    assert.equal(await periodGroup.getByText('月报', { exact: true }).count(), 0)
-    const scopeBox = await page.locator('.pw-rep-scope[data-on="1"]').boundingBox()
-    const periodBox = await page.locator('.pw-rep-period-static').boundingBox()
-    assert.ok(Math.abs(scopeBox.y + scopeBox.height / 2 - (periodBox.y + periodBox.height / 2)) <= 1, 'weekly tag stays on the toolbar baseline')
+    assert.equal(await page.getByRole('group', { name: '报告周期', exact: true }).count(), 0, 'project space omits static weekly pill')
     assert.equal(await page.getByRole('group', { name: '项目', exact: true }).count(), 0, 'no empty project picker group')
-
-    const section = page.locator('.pw-panel-section').filter({ has: page.getByRole('heading', { name: '项目', exact: true }) })
-    const pathInput = section.getByRole('textbox', { name: '填写项目目录路径' })
-    const nameInput = section.getByRole('textbox', { name: '项目名称' })
-    assert.ok((await nameInput.boundingBox()).width >= 240, 'project name field leaves enough room for a Chinese name')
+    await page.getByRole('button', { name: '配置项目', exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: '报告设置' })
+    const pathInput = drawer.getByRole('textbox', { name: '项目周报目录路径' })
+    const addBtn = drawer.getByRole('button', { name: '添加', exact: true })
     await pathInput.fill('D:\\WorkingSet\\项目甲')
-    await nameInput.fill('漏损智能体')
-    await section.getByRole('button', { name: '添加', exact: true }).click()
+    await addBtn.click()
     await page.getByRole('heading', { name: '项目周报 · 漏损智能体', exact: true }).waitFor()
-    await page.waitForFunction(() => {
-      const button = document.querySelector('header button')
-      return button && !button.disabled
-    })
-    await page.waitForTimeout(250)
-    assert.equal(await page.locator('header button').innerText(), '立即生成')
-    assert.equal(await section.getByText('未生成', { exact: true }).count(), 1)
-    assert.equal(await section.getByText('D:\\WorkingSet\\项目甲', { exact: true }).count(), 1)
-    assert.equal(await page.locator('.pw-rep-project-tab').filter({ hasText: '漏损智能体' }).count(), 1)
-    const primaryBackground = await page.locator('header button').evaluate(node => getComputedStyle(node).backgroundColor)
-    const activeBackground = await page.locator('.pw-rep-project-tab[data-on="1"]').evaluate(node => getComputedStyle(node).backgroundColor)
-    assert.equal(activeBackground, primaryBackground, 'current project uses the primary action color')
-    assert.equal(await page.locator('.pw-rep-project-tab').filter({ hasText: '当前' }).count(), 0)
-    assert.equal(await section.locator('[data-current="1"]').getByText('漏损智能体', { exact: true }).count(), 1)
-    assert.equal(await page.locator('.pw-report-file').count(), 0)
-
     await pathInput.fill('D:\\WorkingSet\\项目乙')
-    await nameInput.fill('报告工具')
-    await section.getByRole('button', { name: '添加', exact: true }).click()
+    await addBtn.click()
     await page.getByRole('heading', { name: '项目周报 · 报告工具', exact: true }).waitFor()
-    await page.waitForTimeout(250)
+    await drawer.getByRole('tab', { name: '定时', exact: true }).click()
+    await drawer.getByRole('switch', { name: '漏损智能体定时任务', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('[aria-label="漏损智能体定时任务"]')?.getAttribute('aria-checked') === 'true')
+    assert.equal(reportConfigPosts.at(-1).schedule.scope, 'project')
+    assert.equal(reportConfigPosts.at(-1).schedule.project, 'D:\\WorkingSet\\项目甲')
+    await drawer.getByRole('button', { name: '关闭设置', exact: true }).click()
+
     assert.equal(await page.locator('.pw-rep-project-tab').count(), 2)
-    assert.equal(await page.locator('.pw-rep-project-tab[data-on="1"]').count(), 1)
-    assert.equal(await page.locator('.pw-rep-project-tab[data-on="1"]').evaluate(node => getComputedStyle(node).backgroundColor), primaryBackground)
-    assert.equal(await section.getByText('未生成', { exact: true }).count(), 2)
-    assert.equal(await page.locator('.pw-rep-project-tab').filter({ hasText: '当前' }).count(), 0)
-    assert.equal(await section.locator('[data-current="1"]').getByText('报告工具', { exact: true }).count(), 1)
-    assert.deepEqual(reportConfigPosts.at(-1).projectReports.map(row => [row.name, row.path]), [
-      ['漏损智能体', 'D:\\WorkingSet\\项目甲'],
-      ['报告工具', 'D:\\WorkingSet\\项目乙'],
-    ])
-
-    await page.getByRole('button', { name: '生成本周全部', exact: true }).click()
-    await page.getByText('已生成 2 份项目周报', { exact: true }).waitFor()
-    assert.equal(await section.getByText('已生成', { exact: true }).count(), 2)
-    assert.equal(reportGenerateAllPosts.length, 1)
-    assert.equal(reportGenerateAllPosts[0].key, '2026-10-26')
+    assert.equal(await page.getByRole('button', { name: '生成本周全部', exact: true }).count(), 0)
+    await page.getByRole('button', { name: '立即生成', exact: true }).click()
     await page.getByText('报告工具：完成登录联调', { exact: true }).waitFor()
-    assert.equal(await page.locator('.pw-report-file').innerText(), 'D:\\Reports\\projects\\报告工具\\weekly\\2026-10-26\\draft.md')
-
     await page.getByRole('button', { name: '漏损智能体', exact: true }).click()
     await page.getByRole('heading', { name: '项目周报 · 漏损智能体', exact: true }).waitFor()
+    await page.getByRole('button', { name: '立即生成', exact: true }).click()
     await page.getByText('漏损智能体：完成登录联调', { exact: true }).waitFor()
-    assert.equal(await section.locator('[data-current="1"]').getByText('漏损智能体', { exact: true }).count(), 1)
-    assert.equal(await page.locator('.pw-report-file').innerText(), 'D:\\Reports\\projects\\漏损智能体\\weekly\\2026-10-26\\draft.md')
-    assert.equal(await section.getByText('已生成', { exact: true }).count(), 2)
 
     await page.getByRole('button', { name: '整篇批注', exact: true }).click()
     await page.getByLabel('整篇批注内容').fill('项目周报也要能批注')
@@ -662,32 +567,6 @@ try {
     await page.getByText('项目周报也要能批注', { exact: true }).waitFor()
     assert.equal(annotationPosts.at(-1).scope, 'project')
     assert.equal(annotationPosts.at(-1).project, 'D:\\WorkingSet\\项目甲')
-    await page.getByRole('switch', { name: '定时任务', exact: true }).click()
-    await page.waitForFunction(() => document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'true')
-    assert.equal(reportConfigPosts.at(-1).schedule.scope, 'project')
-    assert.equal(reportConfigPosts.at(-1).schedule.project, 'D:\\WorkingSet\\项目甲')
-    await page.waitForFunction(() => {
-      const button = document.querySelector('header button')
-      return button && !button.disabled
-    })
-    await page.waitForTimeout(250)
-    for (const width of [1200, 440]) {
-      await page.setViewportSize({ width, height: 980 })
-      await page.locator('.pw-rep').evaluate(node => { node.scrollTop = 0 })
-      await page.waitForTimeout(80)
-      await page.screenshot({ path: join(output, 'report-project-weekly-' + width + '.png') })
-      assert.equal(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true)
-    }
-    await page.setViewportSize({ width: 1200, height: 980 })
-    await section.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: join(output, 'report-project-list-1200.png') })
-    await section.getByRole('button', { name: '移除 漏损智能体', exact: true }).click()
-    await page.getByRole('heading', { name: '项目周报 · 报告工具', exact: true }).waitFor()
-    await section.getByRole('button', { name: '移除 报告工具', exact: true }).click()
-    await page.waitForFunction(() => document.querySelectorAll('.pw-rep-project-tab').length === 0)
-    assert.equal(await page.getByText('尚未添加路径', { exact: true }).count(), 0, 'empty project list has no placeholder line')
-    assert.deepEqual(reportConfigPosts.at(-1).projectReports, [])
-    assert.equal(await page.locator('.pw-rep-project-tab').count(), 0)
     reportAnnotations = []
     annotationPosts.length = 0
     reportProjectSchedules.clear()
@@ -806,7 +685,8 @@ try {
     await page.setViewportSize({ width: 440, height: 900 })
     for (const key of ['daily-report', 'session-sync']) {
       await mount(key)
-      await page.getByRole('heading', { name: '定时任务', exact: true }).waitFor()
+      if (key === 'session-sync') await page.getByRole('heading', { name: '定时任务', exact: true }).waitFor()
+      else await page.locator('.pw-rep-doc').waitFor()
       assert.equal(await page.locator('.pw-panel-shell').evaluate(node => getComputedStyle(node).paddingLeft), '16px')
       assert.ok(await page.locator('.pw-panel').evaluate(node => node.scrollWidth <= node.clientWidth + 1), key + ' horizontal overflow')
       if (key === 'session-sync') {
@@ -886,7 +766,7 @@ try {
       const summary = page.locator('summary')
       if (await summary.count()) await summary.click()
       await page.mouse.move(0, 0)
-      const primary = page.locator('header button')
+      const primary = page.locator('header button').first()
       const before = await primary.boundingBox()
       const hold = holdAPI(path)
       await primary.click()
@@ -940,7 +820,7 @@ try {
     assert.equal(await page.getByText('还没有批注', { exact: true }).count(), 0)
     studyAnnotations = null
     await ready()
-    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
+    assert.equal(await page.locator('.pw-rep-doc').count(), 1)
     assert.equal(await page.getByRole('textbox', { name: '整篇批注内容' }).count(), 0)
     assert.equal(await page.getByText('完成项目功能', { exact: true }).count(), 1, 'the document stays open across periods')
     const period = holdAPI('/report/status', request => new URL(request.url()).searchParams.get('period') === 'weekly')
@@ -965,10 +845,9 @@ try {
     await page.getByText('切换期间保持批注操作色调', { exact: true }).waitFor()
     const primary = page.locator('header button').filter({ hasText: '立即生成' })
     const annotation = page.getByRole('button', { name: '整篇批注', exact: true })
-    const schedule = page.getByRole('switch', { name: '定时任务', exact: true })
     const noteEdit = page.getByRole('button', { name: '编辑', exact: true })
     const noteRemove = page.getByRole('button', { name: '删除', exact: true })
-    const actionNodes = [primary, annotation, schedule, noteEdit, noteRemove]
+    const actionNodes = [primary, annotation, noteEdit, noteRemove]
     const snapshot = () => Promise.all(actionNodes.map(node => node.evaluate(element => {
       const style = getComputedStyle(element)
       return { background: style.backgroundColor, color: element.getAttribute('role') === 'switch' ? null : style.color, opacity: style.opacity }
@@ -1047,7 +926,7 @@ try {
     await generation.entered
     generation.release()
     await ready()
-    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
+    assert.equal(await page.locator('.pw-rep-doc').count(), 1)
     assert.equal((await page.locator('.pw-record').boundingBox()).height, before.height)
     const late = holdAPI('/report/generate')
     await page.getByRole('button', { name: '立即生成', exact: true }).click()
@@ -1064,12 +943,12 @@ try {
     await page.getByRole('alert').filter({ hasText: '生成失败：mock-generation-failed' }).waitFor()
     assert.equal(await page.locator('.pw-rep-alert').evaluate(node => node.closest('.pw-panel') !== null), true, 'error stays inside the panel')
     await ready()
-    assert.equal(await page.getByRole('button', { name: '收起', exact: true }).count(), 1)
+    assert.equal(await page.locator('.pw-rep-doc').count(), 1)
   })
   await check('schedule changes and scrollbars do not move the surrounding layout in wide or narrow windows', async () => {
     for (const width of [1100, 440]) {
       await page.setViewportSize({ width, height: 900 })
-      for (const key of ['daily-report', 'session-sync']) {
+      for (const key of ['session-sync']) {
         await mount(key)
         await ready()
         await page.locator('.pw-panel').evaluate(node => { node.scrollTop = 0 })

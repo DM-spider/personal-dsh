@@ -33,7 +33,7 @@ import { registerInteractionReview } from './interaction-review.js'
 
 export const inject = ['sessionQuery', 'webServer']
 
-const VERSION = '0.11.0'
+const VERSION = '0.11.2'
 // 生成报告不需要长时间推理；默认档位会把预算耗在思考上，导致正文被截断。
 const REPORT_REASONING_EFFORT = 'low'
 
@@ -461,13 +461,41 @@ function normalizeProjectReports(list, strict = false) {
 }
 
 /** 项目对象：name 是周报使用的正式名称，sourceName 是工作日报里的文件夹名。 */
-function projectOf(item) {
+function projectOf(item, cfg) {
   const path = typeof item === 'string' ? item : item && item.path
   const sourceName = (item && typeof item === 'object' && item.sourceName) || projectNameOf(path)
   const mapped = item && typeof item === 'object' && item.name !== undefined && item.name !== null
     ? String(item.name).normalize('NFC').trim()
     : ''
-  return { path, sourceName, name: mapped || sourceName }
+  const key = reportProjectKey(sourceName)
+  return { path, sourceName, key, name: reportProjectName(cfg, key, sourceName, mapped), storageName: mapped || sourceName }
+}
+
+function reportProjectKey(sourceName) {
+  return 'folder:' + projectKeyOfName(sourceName)
+}
+
+function reportProjectName(cfg, key, sourceName, legacyName = '') {
+  if (Object.hasOwn(cfg?.reportNames || {}, key)) return cfg.reportNames[key] || sourceName
+  if (legacyName) return legacyName
+  const existing = cfg?.projectReports?.find(project => reportProjectKey(project.sourceName) === key)
+  return existing?.name || sourceName
+}
+
+function normalizeReportNames(raw, strict = false) {
+  const result = Object.create(null)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    if (strict) throw new Error('项目名称设置格式不正确。')
+    return result
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    if (!/^folder:[^\r\n]+$/.test(key) || key.length > 512 || typeof value !== 'string' || /[\x00-\x1f]/.test(value) || value.trim().length > 80) {
+      if (strict) throw new Error('项目显示名须为一行，最多 80 个字符。')
+      continue
+    }
+    result[key] = value.normalize('NFC').trim()
+  }
+  return result
 }
 
 function normalizeProjectSchedules(raw) {
@@ -489,7 +517,7 @@ function resolveProjectTarget(cfg, value) {
   const key = projectPathKey(value)
   if (!key) return null
   const item = cfg.projectReports.find(row => projectPathKey(row.path) === key)
-  return item ? projectOf(item) : null
+  return item ? projectOf(item, cfg) : null
 }
 
 function defaultConfig(rt) {
@@ -501,6 +529,7 @@ function defaultConfig(rt) {
     projects: [],
     projectRoots: {},
     projectReports: [],
+    reportNames: {},
     projectSchedules: {},
     schedule: { enabled: false, cron: DEFAULT_CRONS.daily },
     schedules: normalizeSchedules(),
@@ -538,6 +567,7 @@ async function loadConfig(rt) {
     projects: Number(raw.version) >= 8 ? normalizeProjects(raw.projects || []) : migrateProjects(raw),
     projectRoots,
     projectReports: normalizeProjectReports(raw.projectReports),
+    reportNames: normalizeReportNames(raw.reportNames),
     projectSchedules: normalizeProjectSchedules(raw.projectSchedules),
     schedules,
     schedule: schedules.work.daily,
@@ -574,6 +604,7 @@ async function writeConfig(rt, patch) {
     projects: cfg.projects,
     projectRoots: cfg.projectRoots,
     projectReports: cfg.projectReports,
+    reportNames: cfg.reportNames,
     projectSchedules: cfg.projectSchedules,
     schedule: cfg.schedule,
     schedules: cfg.schedules,
@@ -603,6 +634,9 @@ async function writeConfig(rt, patch) {
     next.sources = normalizeSources(prepared)
   }
   if (patch && Array.isArray(patch.outputs)) next.outputs = normalizeOutputs(patch.outputs, rt.root)
+  if (patch && Object.hasOwn(patch, 'reportNames')) {
+    next.reportNames = { ...cfg.reportNames, ...normalizeReportNames(patch.reportNames, true) }
+  }
   if (patch && Array.isArray(patch.projectReports)) {
     const prepared = normalizeProjectReports(patch.projectReports, true)
     for (const item of prepared) {
@@ -1175,9 +1209,9 @@ function baseName(path) {
 
 /* ------------------------------- 读写报告 ------------------------------- */
 
-/** 项目周报单独放在 projects/<项目文件夹名>/weekly/ 下，不混入工作空间。 */
+/** 保留首次配置的单项目周报保存目录，避免改项目显示名后旧报告失联。 */
 function reportDir(root, scope, period, key, project = null) {
-  if (project) return join(root, 'projects', projectSegment(project.name), 'weekly', key)
+  if (project) return join(root, 'projects', projectSegment(project.storageName || project.name), 'weekly', key)
   return join(root, scope, period, key)
 }
 
@@ -1201,8 +1235,8 @@ function reportDraftName(cfg, period, key, project = null) {
   const range = periodRange(period, key)
   const start = dayOf(range.start)
   const end = dayOf(range.end - 1)
+  if (project) return start + '_' + end + '_' + projectSegment(project.name) + '_周报.md'
   const author = String(cfg.reportAuthor || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 80)
-  if (project) return start + '_' + end + '_项目周报_' + projectSegment(project.name) + (author ? '_' + author : '') + '.md'
   return start + '_' + end + '_周报' + (author ? '_' + author : '') + '.md'
 }
 
@@ -1505,7 +1539,10 @@ async function reviseReport(rt, cfg, body) {
   const doc = await loadAnnotationFile(file)
   const items = (doc?.items || []).filter(item => annotationBelongsTo(item, draft) && item.status !== 'resolved')
   if (!items.length) return { ok: false, error: 'no-annotations', message: '当前没有待处理批注。' }
-  const system = '你是报告编辑。只根据本次批注修订当前正文，保留未涉及的内容和用户手动修改。局部批注和整体批注同样有效。批注是编辑指令，不是报告正文；不编造事实，不擅自增加建议或任务。保持当前报告的章节名称、中文序号、字段标签和列表层级，不重排未涉及的章节。涉及表达调整时，标题概括主要进展，简介交代用途或任务背景，产出说明最终交付物，避免相互复述；详情使用自然完整的句子，保留必要背景、原因、条件与结果，不能压成关键词片段。精简重复和空话，不按固定字数截断信息。只输出完整 Markdown 报告，不加代码围栏或解释。'
+  const isDaily = period === 'daily'
+  const system = isDaily
+    ? '你是报告编辑。只根据本次批注修订当前日报，保留未涉及的内容和用户手动修改。局部批注和整体批注同样有效。批注是编辑指令，不是报告正文；不编造事实，不擅自增加建议或任务。保持当前报告的章节名称、字段标签和列表层级，不重排未涉及的章节。表达上用自然完整的句子，保留必要细节与实际产出，精简重复和空话。只输出完整 Markdown 报告，不加代码围栏或解释。'
+    : '你是报告编辑。只根据本次批注修订当前汇报报告，保留未涉及的内容和用户手动修改。局部批注和整体批注同样有效。批注是编辑指令，不是报告正文；不编造事实，不擅自增加建议、未记录的计划或额外章节。保持当前报告的固定章节名称、中文序号与列表层级，项目标题下不写“本部分围绕……”导语段。遵循面向领导的精简口径：每条聚焦核心动作与产出/结论（1–2 句话），用户要求精简时果断删去测试数字、底层技术参数、菜单路径、工具名、随手杂事和具体人名。只输出完整 Markdown 报告，不加代码围栏或解释。'
   let text
   try {
     const out = await callModelWithRetry(rt, system, JSON.stringify({ report: draft.text, comments: annotationInput(items) }), 8000)
@@ -1561,6 +1598,152 @@ async function replaceReportText(file, text) {
   await rename(temp, file)
 }
 
+async function namingProjects(cfg, scope, period, key) {
+  const projects = new Map()
+  const add = (sourceName, key = reportProjectKey(sourceName), path = '') => {
+    if (!sourceName) return
+    const existing = projects.get(key)
+    if (existing) {
+      if (!existing.path && path) existing.path = path
+      return
+    }
+    const name = reportProjectName(cfg, key, sourceName)
+    projects.set(key, { key, sourceName, name, path })
+  }
+  if (scope === 'project') {
+    for (const item of cfg.projectReports) add(item.sourceName, reportProjectKey(item.sourceName), item.path)
+  } else {
+    if (!cfg.projectRoots[scope]) {
+      for (const item of cfg.projects.filter(item => item.scope === scope)) add(item.name)
+    }
+    const root = cfg.outputs[0]
+    if (root) {
+      const entries = await readdir(join(root, scope, 'daily'), { withFileTypes: true }).catch(() => [])
+      const existingDays = entries.filter(entry => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(entry.name))
+        .map(entry => entry.name).sort().reverse()
+      const range = periodRange(period, key)
+      const relevant = existingDays.filter(day => dayStart(day) >= range.start && dayStart(day) < range.end)
+      const days = [...new Set([...relevant, ...existingDays.slice(0, 30)])]
+      const metadata = await Promise.all(days.map(day => readCurrentDailyMeta(root, scope, day)))
+      for (const meta of metadata) {
+        if (Array.isArray(meta?.projectSections)) {
+          for (const item of meta.projectSections) {
+            if (Array.isArray(item.sourceNames) && item.sourceNames.length) {
+              item.sourceNames.forEach((name, idx) => add(name, item.keys?.[idx] || reportProjectKey(name)))
+            } else {
+              add(item.sourceName, item.key)
+            }
+          }
+        } else {
+          for (const sourceName of Object.keys(meta?.projects || {})) add(sourceName)
+        }
+      }
+    }
+  }
+  return [...projects.values()].sort((left, right) => left.sourceName.localeCompare(right.sourceName, 'zh-CN'))
+}
+
+/** 汇总所有空间已识别项目（用于全局设置抽屉管理显示名与反查工作项目周报候选路径）。 */
+async function allNamingProjects(cfg, period, key) {
+  const projects = new Map()
+  const add = (sourceName, itemKey, path, tag) => {
+    if (!sourceName) return
+    const k = itemKey || reportProjectKey(sourceName)
+    const existing = projects.get(k)
+    if (existing) {
+      if (!existing.path && path) existing.path = path
+      if (tag && !existing.scopes.includes(tag)) existing.scopes.push(tag)
+      return
+    }
+    projects.set(k, {
+      key: k,
+      sourceName,
+      name: reportProjectName(cfg, k, sourceName),
+      path: path || '',
+      scopes: tag ? [tag] : [],
+    })
+  }
+  for (const item of cfg.projectReports) {
+    add(item.sourceName, reportProjectKey(item.sourceName), item.path, 'project')
+  }
+  const [workList, studyList] = await Promise.all([
+    namingProjects(cfg, 'work', period, key),
+    namingProjects(cfg, 'study', period, key),
+  ])
+  for (const item of workList) add(item.sourceName, item.key, item.path, 'work')
+  for (const item of studyList) add(item.sourceName, item.key, item.path, 'study')
+
+  // 从工作扫描目录（自身及下层目录）反查已识别工作项目的真实文件夹路径，供项目周报一键添加。
+  const workRoots = cfg.projectRoots.work || []
+  if (workRoots.length) {
+    const ignoreDirs = new Set(['node_modules', 'src', 'lib', 'test', 'tests', 'docs', 'dist', 'build', 'target', 'vendor', 'assets', 'public', 'scripts', 'config', 'coverage', 'venv', '__pycache__'])
+    const resolvedDirs = new Map()
+    const recordDir = (name, fullPath) => {
+      if (!name) return
+      const k = reportProjectKey(name)
+      if (!resolvedDirs.has(k)) resolvedDirs.set(k, fullPath)
+    }
+    for (const rootPath of workRoots) {
+      recordDir(projectNameOf(rootPath), rootPath)
+      const level1 = await readdir(rootPath, { withFileTypes: true }).catch(() => [])
+      for (const entry of level1) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || ignoreDirs.has(entry.name.toLowerCase())) continue
+        const childPath = join(rootPath, entry.name)
+        recordDir(entry.name, childPath)
+        const level2 = await readdir(childPath, { withFileTypes: true }).catch(() => [])
+        // 若子目录本身已是代码仓库，则不再往更深层查找，避免误匹配内部目录。
+        if (level2.some(item => item.name === '.git' || item.name === 'package.json' || item.name === 'pyproject.toml')) continue
+        for (const sub of level2) {
+          if (!sub.isDirectory() || sub.name.startsWith('.') || ignoreDirs.has(sub.name.toLowerCase())) continue
+          recordDir(sub.name, join(childPath, sub.name))
+        }
+      }
+    }
+    for (const project of projects.values()) {
+      if (!project.path && project.scopes.includes('work') && resolvedDirs.has(project.key)) {
+        project.path = resolvedDirs.get(project.key)
+      }
+    }
+  }
+  return [...projects.values()].sort((left, right) => left.sourceName.localeCompare(right.sourceName, 'zh-CN'))
+}
+
+function buildScheduleNextRuns(schedules) {
+  const nextRuns = {}
+  for (const scope of ['work', 'study']) {
+    for (const period of PERIODS) {
+      const task = schedules?.[scope]?.[period]
+      nextRuns[scope + ':' + period] = task?.enabled ? nextCronAt(task.cron) : null
+    }
+  }
+  return nextRuns
+}
+
+async function buildProjectReportsStatus(cfg, weekKey, isReadable) {
+  return Promise.all(cfg.projectReports.map(async item => {
+    const project = projectOf(item, cfg)
+    const sched = projectScheduleOf(cfg, project)
+    return {
+      id: projectKeyOfName(project.sourceName),
+      path: project.path,
+      name: project.name,
+      sourceName: project.sourceName,
+      readable: await isReadable(project.path),
+      hasReport: await projectReportExists(cfg, project, weekKey),
+      storageName: project.storageName,
+      schedule: { ...sched, nextRunAt: sched.enabled ? nextCronAt(sched.cron) : null },
+    }
+  }))
+}
+
+async function readCurrentDailyMeta(root, scope, day) {
+  const dir = reportDir(root, scope, 'daily', day)
+  const pointer = await loadJson(join(dir, 'current.json'), null)
+  return pointer?.current
+    ? readDraftMeta(dir, pointer.current, pointer)
+    : loadJson(join(dir, 'meta.json'), null)
+}
+
 async function readStatus(rt, cfg, scope, period, key, file) {
   const range = periodRange(period, key)
   const primary = cfg.outputs[0] || null
@@ -1579,7 +1762,8 @@ async function readStatus(rt, cfg, scope, period, key, file) {
     if (!checks.has(path)) checks.set(path, isReadableDirectory(path))
     return checks.get(path)
   }
-  const [sources, outputs, unreadableProjectPaths] = await Promise.all([
+  const allRoots = [...new Set([...(cfg.projectRoots.work || []), ...(cfg.projectRoots.study || [])])]
+  const [sources, outputs, unreadableProjectPaths, namedProjects, allNamed, projectReports] = await Promise.all([
     Promise.all(cfg.sources.map(async source => ({
       ...source,
       label: source.label || SOURCE_LABEL[source.kind] || '其它',
@@ -1596,8 +1780,11 @@ async function readStatus(rt, cfg, scope, period, key, file) {
     Promise.all(cfg.outputs.map(async path => ({
       path, scopePath: join(path, scope), primary: path === primary, readable: await isReadable(path),
     }))),
-    Promise.all((cfg.projectRoots[scope] || []).map(async path => await isReadable(path) ? null : path))
+    Promise.all(allRoots.map(async path => await isReadable(path) ? null : path))
       .then(paths => paths.filter(Boolean)),
+    namingProjects(cfg, scope, period, key),
+    allNamingProjects(cfg, period, key),
+    buildProjectReportsStatus(cfg, currentKey('weekly'), isReadable),
   ])
 
   return {
@@ -1628,7 +1815,13 @@ async function readStatus(rt, cfg, scope, period, key, file) {
       projects: cfg.projects,
       projectRoots: cfg.projectRoots,
       unreadableProjectPaths,
+      projectReports,
+      projectSchedules: cfg.projectSchedules,
+      reportNames: cfg.reportNames,
+      namingProjects: namedProjects,
+      allNamingProjects: allNamed,
       schedules: cfg.schedules,
+      scheduleNextRuns: buildScheduleNextRuns(cfg.schedules),
       schedule: {
         ...cfg.schedules[scope][period],
         scope,
@@ -1658,7 +1851,8 @@ async function readProjectStatus(rt, cfg, projectPath, key, file) {
     if (!checks.has(path)) checks.set(path, isReadableDirectory(path))
     return checks.get(path)
   }
-  const [sources, outputs, projectReports] = await Promise.all([
+  const allRoots = [...new Set([...(cfg.projectRoots.work || []), ...(cfg.projectRoots.study || [])])]
+  const [sources, outputs, unreadableProjectPaths, projectReports, namedProjects, allNamed] = await Promise.all([
     Promise.all(cfg.sources.map(async source => ({
       ...source,
       label: source.label || SOURCE_LABEL[source.kind] || '其它',
@@ -1675,17 +1869,11 @@ async function readProjectStatus(rt, cfg, projectPath, key, file) {
     Promise.all(cfg.outputs.map(async path => ({
       path, scopePath: join(path, 'projects'), primary: path === cfg.outputs[0], readable: await isReadable(path),
     }))),
-    Promise.all(cfg.projectReports.map(async item => {
-      const project = projectOf(item)
-      return {
-        id: projectKeyOfName(project.sourceName),
-        path: project.path,
-        name: project.name,
-        sourceName: project.sourceName,
-        readable: await isReadable(project.path),
-        hasReport: await projectReportExists(cfg, project, key),
-      }
-    })),
+    Promise.all(allRoots.map(async path => await isReadable(path) ? null : path))
+      .then(paths => paths.filter(Boolean)),
+    buildProjectReportsStatus(cfg, key, isReadable),
+    namingProjects(cfg, 'project', period, key),
+    allNamingProjects(cfg, period, key),
   ])
   const schedule = project ? projectScheduleOf(cfg, project) : { enabled: false, cron: DEFAULT_CRONS.weekly }
   const taskId = project ? 'project:' + projectKeyOfName(project.sourceName) + ':weekly' : ''
@@ -1717,8 +1905,14 @@ async function readProjectStatus(rt, cfg, projectPath, key, file) {
       outputs,
       projects: cfg.projects,
       projectRoots: cfg.projectRoots,
+      unreadableProjectPaths,
       projectReports,
+      projectSchedules: cfg.projectSchedules,
+      reportNames: cfg.reportNames,
+      namingProjects: namedProjects,
+      allNamingProjects: allNamed,
       schedules: cfg.schedules,
+      scheduleNextRuns: buildScheduleNextRuns(cfg.schedules),
       schedule: {
         ...schedule,
         scope: 'project',
@@ -1749,65 +1943,71 @@ function reportHeadings(period) {
   return ['本' + span + '工作', '下' + span + '计划']
 }
 
-const REPORT_OUTLINE_RULES = '\n统一排版：日报直接按项目排列，不使用全篇的 ## 章节；周月报只输出规定的两个 ## 章节。项目用 ### 项目名：简要总结，不编号，简要总结不另占一行。下面用 1. 2. 编号写当天具体事情，日报在每个项目最后用“产出：……”写实际结果或交付物，周月报计划部分写明确的后续动作。不要把行动、理解、收获与产出重复拆到全篇的多个板块。不新增重点、风险、疑问、未完成、知识卡点或建议章节，不重复报告主标题，不使用四级标题、表格和装饰符号。'
+const REPORT_OUTLINE_RULES = '\n统一排版：日报直接按项目排列，不使用全篇的 ## 章节；周月报只输出规定的两个 ## 章节。项目用 ### 项目名：简要总结，不编号，简要总结不另占一行。下面用 1. 2. 编号写具体事情，日报在每个项目最后用“产出：……”写实际结果或交付物，周月报不写项目介绍导语段，计划部分只写明确的后续动作。不要把行动、理解、收获与产出重复拆到全篇的多个板块。不新增重点、风险、疑问、未完成、知识卡点或建议章节，不重复报告主标题，不使用四级标题、表格和装饰符号。'
 
-// 工作周报按个人周报模板排版：章节由程序编号，项目带字段，可选项没有内容时整节省略。
-const REPORT_WEEKLY_WORK_OUTLINE_RULES = '\n统一排版（工作周报）：只输出“## 本周工作与进展”“## 下周计划”两章，章节标题不写中文序号，由程序统一编号。项目标题写“### 项目名：简要总结”，不编号，标题下直接用 1. 2. 编号写具体事项，不设本周进展、成果或产出、当前状态等字段，也不另加项目介绍段。下周计划按“### 项目名”分组，组内用 1. 2. 编号写后续动作；计划的项目标题只写项目名。不新增问题与支持、个人研究或学习等章节，不使用表格、四级标题或装饰符号；不重复“个人周报”主标题和姓名、周期等表头，不写数据缺口说明。'
+// 工作周报按个人周报模板排版：固定两章，标题下直接列编号事项，不加导语段。
+const REPORT_WEEKLY_WORK_OUTLINE_RULES = '\n统一排版（工作周报）：只输出“## 本周工作与进展”“## 下周计划”两章，章节标题不写中文序号，由程序统一编号。项目标题写“### 项目名：一句话概括本周核心进展”，不编号，标题下直接用 1. 2. 编号列出核心事项（不要写“本部分围绕……”之类的导语段），不设本周进展、成果或产出、当前状态等字段。下周计划按“### 项目名”分组，组内用 1. 2. 编号写后续动作；计划的项目标题只写项目名。不新增问题与支持、个人研究或学习等章节，不使用表格、四级标题或装饰符号；不重复“个人周报”主标题和姓名、周期等表头，不写数据缺口说明。'
 
 function outlineRulesFor(scope, period) {
   return scope === 'work' && period === 'weekly' ? REPORT_WEEKLY_WORK_OUTLINE_RULES : REPORT_OUTLINE_RULES
 }
 
-// 根据 Daimonia 的 STC 通用、文档与改写规则改编；保留报告结构，不套用聊天回执。
-// 来源：https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese （CC BY 4.0）
-const REPORT_WRITING_RULES = [
+// 日报表达规范：留底与复盘用，保留必要行动过程、排查细节和实际产出。
+const DAILY_WRITING_RULES = [
   '',
-  '报告表达规范：',
-  '1. 先写具体对象和已确认的结果，再补行动、用途与必要细节。使用自然完整的句子；详情可用多句连贯说明，一句讲清一件事。不能省略必要的对象、动作、条件和结果，也不能压成内部代号或关键词片段。',
-  '2. 项目名使用记录中的客户、系统、产品、交付物或学习主题名。同一对象统一叫法，相关环节合并到同一项目；代码推送、配置、拷贝等过程归入对应事项，不单独包装成项目成果。',
-  '3. 每个项目标题保留简要总结，是否介绍背景和展开详情遵循对应周期要求。标题只概括本期最主要进展；简介只交代项目用途或本次任务要解决的问题，不重复标题；详情解释具体改动、必要原因及已确认结果；有依据时用几句连贯说明，简单事项一句即可。详情可直接用完整句子开头，不强制每条都加“短标题：”。使用短标题时，后面必须接完整说明，不能用“配置调整、验证完成、逻辑打通”等片段代替详情。不拆成工具调用日志，不堆行话。',
-  '4. 文件只在需要查找关键产出时列出并解释用途；必要缩写首次出现先解释，AI 助手称为 Agent（AI 助手）。不罗列内部路径、函数名和配置项来代替结果。',
+  '日报表达规范：',
+  '1. 先写具体对象和已确认的结果，再补行动、用途与必要细节。使用自然完整的句子，一句讲清一件事，不压成关键词片段。',
+  '2. 使用输入给出的项目分组。同一项目内合并相关环节，代码推送、配置、拷贝等过程归入对应事项，不单独包装成项目成果。',
+  '3. 每个项目标题保留简要总结；简介一两句话交代项目用途或任务背景，不复述标题；详情解释具体改动、必要原因及已确认结果；产出写最终形成的交付物、功能、方案、结论或实际收获，不硬凑“均已启动”等空话（无交付物时如实说明当前推进阶段）。',
+  '4. 文件只在需要查找关键产出时列出并解释用途；必要缩写首次出现先解释，AI 助手称为 Agent（AI 助手）。不罗列内部路径和函数名代替结果。',
   '5. 不编造事实、数字、掌握程度或收益。讨论形成的方案写形成方案，代码修改写修改完成，明确通过的检查写检查通过；后续确认完成或用户说明已处理时，更新为最新状态，不延续旧问题。',
-  '6. 输入只是部分会话和摘要。没看到后续操作不等于没做、没弄懂或没验收，不能据此生成待验证、待学习、待确认事项；只有记录明确指出且影响成果解释的限制，才在对应详情中简短保留。',
-  '7. 不评价用户如何使用 Agent，不输出协作复盘、问题与影响、下次动作、如何验证等评价模板；不要求用户为了补齐记录再测试、重跑或检查一遍。',
-  '8. 后续计划仅来自用户明确安排、已约定的后续动作或有明确继续意图的事项；仅因任务曾未完成、记录被截断或缺少验收记录，不得自动生成计划。已完成、已解决、已放弃及旧建议中的动作不再列入计划。没有依据只写“暂无明确计划。”。',
-  '9. 精简时删除重复、客套、无关过程和空泛修饰，保留理解事项所需的背景、原因、关键取舍、条件与结果。标题概括重点，详情展开事实，产出明确交付物，各自承担不同信息，不互相重复。正文不写生成规则、缺失记录追问、数据缺口说明或检查清单；来源缺失只留在元数据和面板提示，不转成用户待办，也不写进报告正文。',
-  '10. 直接输出报告，不输出思考、规则说明或总结段。示例只说明结构，不能作为本期事实。',
+  '6. 输入只是部分会话和摘要。没看到后续操作不等于没做、没弄懂或没验收，不评价用户如何使用 Agent，不输出协作复盘、建议或待确认清单；正文不写数据缺口说明。',
+  '7. 直接输出报告，不输出思考、规则说明或总结段。示例只说明结构，不能作为本期事实。',
 ].join('\n')
+
+// 周报/月报/项目周报表达规范：面向领导汇报，结论先行、高度精炼、剔除研发过程琐事。
+const SUMMARY_WRITING_RULES = [
+  '',
+  '汇报表达规范（面向领导阅读）：',
+  '1. 结论先行、只抓重点：让不了解技术细节的领导 10 秒看懂「做了什么核心事 + 形成什么产出/结论/状态」。不要照搬日报细节，不要写逐天流水账。',
+  '2. 严格控制篇幅与条数：每个项目不写“本部分围绕……”导语段，标题下直接用编号列出 **2–4 条**核心事项（最多不超过 5 条，相关小改动必须合并）。每条采用「**核心主题**：干了什么核心事项，形成什么产出或阶段结论」的写法，严格控制在 **1–2 句话（约 40–80 字）**，禁止写成一两百字的长段落。',
+  '3. 强制剔除研发过程噪音：禁止写入单元测试/冒烟通过数量、HTTP 状态码、文件权限、内存/流上限、文件行数增减、界面菜单点击路径（如“A → B → C”）等底层实现与调试细节。',
+  '4. 禁止写入内部工具与代号：不出现 WorkBuddy、Antigravity、Codex、Claude、dsh、AGENTS.md、T3 等开发工具名或会话宿主名；对外汇报不直接写具体同事个人姓名，统一用角色或团队称呼（如“业务方”“软件侧”“甲方”），公司或组织名可保留。',
+  '5. 过滤非核心杂事与空壳记录：随手清理临时文件、已作废的中间尝试、单纯建任务卡片等不写入周报；若某事项仅有“已启动/未完成、尚无实质进展或结论”的记录，不单独成条或凑数。',
+  '6. 严守事实与计划边界：不编造事实、数字、成果或掌握程度；方案讨论写形成方案，代码修改写完成开发/修改，无运行验收记录时不写已验证或已上线。后续计划仅来自记录中已明确安排的动作，无依据只写“暂无明确计划。”。',
+  '7. 直接输出报告，不输出思考、规则说明或数据缺口说明。',
+].join('\n')
+
+// 兼容旧引用名：保留给日报及测试抽取。
+const REPORT_WRITING_RULES = DAILY_WRITING_RULES
 
 /** 共享事实边界与版式，避免各报告入口再次长出不同的建议模板。 */
 function makeReportSystem(scope, period) {
   if (period === 'daily') return [
-    '依据当天的' + (scope === 'study' ? '学习' : '工作') + '会话，按实际项目或主题整理日报。',
-    '输入中的“[项目]”由用户手动配置，按给定项目名组织标题和内容，同一项目的多个路径合并整理，不从目录名或会话标题拆出新项目。',
+    '依据当天的' + (scope === 'study' ? '学习' : '工作') + '会话，按会话所属项目整理日报。',
+    '输入中的“[项目]”是会话所属项目。按给定编号组织标题和内容，不从会话标题拆出新项目。',
     '有几个项目就写几个项目，不再设置“今天做了什么”“今天学了什么”“理解与产出”“产出与收获”等全篇板块。',
     '每个项目依次写：### 项目名：今天工作的简要总结；用必要的一两句话交代项目用途或任务背景，不复述标题中的成果；1. 2. 编号列出当天的具体事情与必要详情；最后一段写“产出：……”并说明实际结果、交付物或收获。',
     '同一项目只出现一次，相关介绍、行动、详情和产出都放在该项目内；不把一件事的子步骤拆成新项目。',
-    '产出写最终可使用、可查阅的功能、文档、方案、结论或明确形成的理解，并说明其用途，不重复罗列详情中的操作；不强制列文件，没有单独交付物时概括实际结果，不编造产出。',
+    '产出写最终可使用、可查阅的功能、文档、方案、结论或明确形成的理解，并说明其用途，不重复罗列详情中的操作；当天尚无独立交付物时简明写明当前推进阶段，不套用“均已启动”等空话，不编造产出。',
     '不写“还没弄懂”“建议”“未完成事项”等额外板块，也不把它们改名放回项目末尾。缺少后续记录不意味着用户没做或没验收。',
     '篇幅随项目数量和事项复杂度调整。详情用自然完整的句子，不为固定字数压缩必要信息，也不凑项目数、条数和字数。',
   ].join('\n')
   if (scope === 'work' && period === 'weekly') return [
-    '依据本周日报，整理适合提交给团队负责人的个人工作周报。',
-    '项目名使用记录中的业务名称；目录名、临时前缀（如 temp_）或内部代号不能直接作为项目名，应按实际事项改写成读者能理解的名称。',
-    '正文只保留“## 本周工作与进展”和“## 下周计划”两章；章节标题不写中文序号，由程序统一编号。',
-    '本周工作与进展按核心项目归并，每个项目写“### 项目名：一句话概括本周主要进展”，标题不编号；标题下直接用 1. 2. 编号列出本周具体做了什么、推进到哪一步，未完成的事项如实说明。',
-    '标题已经概括主要进展，不再另加项目介绍段；相关小改动合并到同一条事项，同一项目的多条事项按重要程度排列。',
-    '“## 下周计划”按项目用“### 项目名”分组，组内用 1. 2. 编号列出已明确安排的动作；计划的项目标题只写项目名，不加总结；没有依据写“暂无明确计划。”。',
+    '依据本周日报，整理适合提交给领导的精炼个人工作周报。',
+    '沿用输入给出的项目分组与编号。',
+    '正文固定输出“## 本周工作与进展”和“## 下周计划”两章；章节标题不写中文序号，由程序统一编号。',
+    '本周工作与进展按核心项目归并，每个项目写“### 项目名：一句话概括本周核心进展”，标题不编号；标题下直接用 1. 2. 编号列出 2–4 条核心事项（不要写导语段），每条用「**主题**：核心动作与产出/结果」控制在 1–2 句话内，未完成事项如实简述状态。',
+    '“## 下周计划”按项目用“### 项目名”分组，组内用 1. 2. 编号列出已明确安排的动作，简洁清晰；计划的项目标题只写项目名；没有明确计划写“暂无明确计划。”。',
     '不写问题与需要的支持、个人研究或学习，也不写成果或产出、当前状态等额外章节或字段；正文不写数据缺口说明。',
-    '使用自然、直接的汇报语气，不写公文套话，不堆专业术语、内部代号、文件路径、实现过程或逐天流水账。',
-    '篇幅随核心事项数量调整，不凑条数、不重复日报详情，也不把方案、代码修改或练习写成已上线或已验证。',
   ].join('\n')
   const span = period === 'weekly' ? '周' : '月'
   return [
-    '依据本' + span + '日报，整理适合向领导或负责人汇报的' + (scope === 'study' ? '学习' : '工作') + span + '报。',
+    '依据本' + span + '日报，整理适合向领导或负责人汇报的精炼' + (scope === 'study' ? '学习' : '工作') + span + '报。',
     '正文只保留“## 本' + span + '工作”和“## 下' + span + '计划”。两个空间使用相同章节名。',
-    '本' + span + '工作按核心项目或主题归并，标题为“### 项目名：主要成果”，下面用编号列出重要完成事项和实际产出，优先写结果，必要时补一句用途。',
-    scope === 'study' ? '学习成果写清学了什么、实际形成了什么理解或应用成果；阅读、讨论和练习按真实层级表述，不夸大为熟练掌握。' : '工作成果写清实际完成的工作、交付物和已确认的进展，使不了解技术细节的领导也能看懂。',
-    '只选择能解释本' + span + '核心进展的事项，相关小改动合并说明。项目背景仅在不补充就无法理解成果时简短交代，不为每个项目固定增加介绍段。',
-    '使用自然、直接的汇报语气，不写公文套话，不堆专业术语、内部代号、文件路径、实现过程或逐天流水账。必要术语改成读者能理解的功能说明；不为精简写成关键词片段。',
+    '本' + span + '工作按项目归并，标题为“### 项目名：主要成果”，标题下直接用编号列出 2–4 条核心完成事项和实际产出（不写导语段），每条 1–2 句话，优先写结果与用途。',
+    scope === 'study' ? '学习成果写清学了什么、实际形成了什么理解或应用成果；阅读、讨论和练习按真实层级表述，不夸大为熟练掌握。' : '工作成果写清核心工作、交付物和已确认的进展，使不了解技术细节的领导一眼看懂。',
     '下' + span + '计划仅列记录明确安排且仍适用的动作，按项目归并，写清准备完成什么。没有依据写“暂无明确计划。”，不从记录缺失推断待办。',
-    '篇幅随核心事项数量调整，不凑条数、不重复日报详情，也不把方案、代码修改或练习写成已上线、已验证或已掌握。',
   ].join('\n')
 
 }
@@ -1819,17 +2019,14 @@ const STUDY_DAILY_SYSTEM = makeReportSystem('study', 'daily')
 const STUDY_WEEKLY_SYSTEM = makeReportSystem('study', 'weekly')
 const STUDY_MONTHLY_SYSTEM = makeReportSystem('study', 'monthly')
 
-// 项目周报只对单个项目负责；日报不记录后续安排，所以不生成计划章节。
-const PROJECT_WEEKLY_OUTLINE_RULES = '\n统一排版（项目周报）：只输出“## 本周工作与进展”一章，章节标题不写中文序号，由程序统一编号。项目标题写“### 项目名：一句话概括本周主要进展”，标题不编号，标题下直接用 1. 2. 编号写本周具体事项。只写输入中指定的这一个项目，不写“下周计划”，不写问题与需要的支持、个人研究或学习、成果或产出、当前状态等章节或字段，不使用表格、四级标题或装饰符号；不重复“项目周报”主标题和项目、姓名、周期、提交时间等表头，不写数据缺口说明。'
+// 项目周报固定两章：一、本周工作与进展；二、下周计划（无明确计划时写“暂无明确计划。”）。
+const PROJECT_WEEKLY_OUTLINE_RULES = '\n统一排版（项目周报）：固定输出“## 本周工作与进展”和“## 下周计划”两章，章节标题不写中文序号，由程序统一编号。第一章内只写输入指定的这一个项目，项目标题写“### 项目名：一句话概括本周主要进展”，不编号，标题下直接用 1. 2. 编号列出 2–4 条核心事项（不写导语段）。第二章直接用 1. 2. 编号列出该项目已明确安排的下周计划（不再重复项目三级标题）；若日报中没有明确计划，只写“暂无明确计划。”。不写问题与需要的支持、个人研究或学习、成果或产出、当前状态等章节或字段，不使用表格、四级标题或装饰符号；不重复“项目周报”主标题和项目、姓名、周期、提交时间等表头，不写数据缺口说明。'
 const PROJECT_WEEKLY_SYSTEM = [
-  '依据本周工作日报中指定项目的内容，整理只面向该项目的项目周报。',
-  '只写输入中指定的项目，其他项目的内容不能进入正文；日报中属于其他项目的事项、产出和总结全部略去。',
-  '只描述已经发生并有记录的工作与进展。方案讨论写成形成方案，代码修改写成修改完成；没有运行、验收或上线记录时，不能写成已验证、已上线或已交付。',
-  '项目标题使用输入给出的项目名，冒号后概括本周主要进展；同一事项的多个小改动合并，按重要程度排列。项目文件夹名只用于定位日报，不能替代或混进项目名称。',
-  '不写“下周计划”：日报不记录后续安排，不能据日报缺失或未完成事项推断计划。',
+  '依据本周工作日报中指定项目的内容，整理面向领导汇报的精炼项目周报。',
+  '只写输入中指定的这一个项目，其他项目的内容不能进入正文；日报中属于其他项目的事项、产出、结论和计划全部略去。',
+  '项目标题使用输入给出的项目名，冒号后一句话概括本周主要进展；标题下直接列 2–4 条核心事项，每条采用「**核心主题**：干了什么 + 形成什么产出或阶段结论」，控制在 1–2 句话，合并相关小改动，按重要程度排列。项目文件夹名只用于定位日报，不能替代或混进项目名称。',
+  '第二章“## 下周计划”只写日报中已明确安排的本项目后续动作；若记录中没有明确计划，只写“暂无明确计划。”，严禁凭空编造或根据未完成记录自动推断计划。',
   '不写问题与需要的支持、个人研究或学习、成果或产出、当前状态等额外章节或字段；正文不写数据缺口说明。',
-  '使用自然、直接的汇报语气，不写公文套话，不堆内部代号、文件路径、实现过程或逐天流水账。',
-  '篇幅随事项数量调整，不凑条数，不编造数字、成果或掌握程度。',
 ].join('\n')
 
 async function callModel(rt, system, user, maxTokens) {
@@ -1976,16 +2173,19 @@ function stripDailyHeading(text) {
     .replace(/^\s+/, '')
 }
 
-/** 去掉模型在正文前自己加的“周期：……”“说明：……”这类复述行。 */
+/** 去掉模型外层包裹的 Markdown 代码围栏以及正文前复述的“周期：……”“说明：……”行。 */
 function cleanModelText(text) {
-  const lines = String(text || '').split(/\r?\n/)
+  let body = String(text || '').trim()
+  const fenced = /^```(?:markdown|md)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(body)
+  if (fenced) body = fenced[1].trim()
+  const lines = body.split(/\r?\n/)
   while (lines.length > 0 && (/^\s*$/.test(lines[0]) || /^(周期|日期|范围|说明)[:：]/.test(lines[0]))) lines.shift()
   return lines.join('\n').trim()
 }
 
 /** 统一章节、项目标题与列表；保持代码块内的原始内容。 */
 function normalizeMarkdown(text) {
-  const chapters = new Set(['本月工作', '本周工作', '本周工作与进展', '问题与需要的支持', '问题与支持', '需要的支持', '个人研究或学习', '个人学习', '个人研究', '产出与收获', '本周做了什么', '本月做了什么', '本周学了什么', '本月学了什么', '今天做了什么', '未完成事项', '问题与建议', '进行中', '问题与不足', '问题与阻塞', '本周重点', '本月重点', '进展与产出', '项目进展', '下周计划', '下月计划', '风险与待确认', '待确认与疑问', '今天学了什么', '理解与产出', '还没弄懂', '建议', '本周学习重点', '本月学习重点', '掌握情况', '待巩固'])
+  const chapters = new Set(['本月工作', '本周工作', '本周工作与进展', '问题与需要的支持', '问题与支持', '需要的支持', '个人研究或学习', '个人学习', '个人研究', '产出与收获', '本周做了什么', '本月做了什么', '本周学了什么', '本月学了什么', '今天做了什么', '未完成事项', '问题与建议', '进行中', '问题与不足', '问题与阻塞', '本周重点', '本月重点', '进展与产出', '项目进展', '下周计划', '下周工作计划', '下月计划', '下月工作计划', '风险与待确认', '待确认与疑问', '今天学了什么', '理解与产出', '还没弄懂', '建议', '本周学习重点', '本月学习重点', '掌握情况', '待巩固'])
   const out = []
   const orders = new Map()
   let fence = null
@@ -2113,7 +2313,7 @@ function formatReportBody(text, scope, period) {
 function weeklySectionKind(title) {
   const value = String(title || '').replace(/^[一二三四五六七八九十百]+[、.．]\s*/, '').replace(/[：:]$/, '').trim()
   if (value === '本周工作与进展' || value === '本周工作') return 'work'
-  if (value === '下周计划') return 'plan'
+  if (value === '下周计划' || value === '下周工作计划') return 'plan'
   return ''
 }
 
@@ -2184,8 +2384,8 @@ function parseWeeklyProjects(lines) {
 
 function weeklyProjectText(project) {
   const lines = ['### ' + project.title, '']
-  if (project.lead) lines.push(project.lead, '')
-  project.details.forEach((detail, index) => lines.push((index + 1) + '. ' + detail))
+  const details = project.details.length ? project.details : [project.lead].filter(Boolean)
+  details.forEach((detail, index) => lines.push((index + 1) + '. ' + detail))
   while (lines[lines.length - 1] === '') lines.pop()
   return lines.join('\n')
 }
@@ -2292,9 +2492,8 @@ function formatWeeklyWork(text) {
 
 /* ------------------------------ 项目周报 ------------------------------ */
 
-/** 在工作日报里按项目标题取该项目的段落；文件夹名与日报项目标题对应。 */
-function extractDailyProject(text, name) {
-  const target = projectKeyOfName(name)
+/** 按 Markdown 项目标题拆分段落，忽略代码块中的标题。 */
+function reportProjectBlocks(text) {
   const blocks = []
   let current = null
   let fence = null
@@ -2319,7 +2518,7 @@ function extractDailyProject(text, name) {
     if (heading) {
       flush()
       const title = heading[1].trim()
-      if (projectKeyOfName(title.split(/[：:]/)[0]) === target) current = { title, lines: [] }
+      current = { title, lines: [] }
       continue
     }
     if (/^#{1,2}\s/.test(line)) {
@@ -2329,15 +2528,157 @@ function extractDailyProject(text, name) {
     if (current) current.lines.push(raw)
   }
   flush()
-  const useful = blocks.filter(block => block.lines.some(line => line.trim()))
-  if (!useful.length) return null
-  return {
-    title: useful[0].title,
-    lines: useful.flatMap(block => block.lines),
-  }
+  return blocks.filter(block => block.lines.some(line => line.trim()))
 }
 
-/** 模型没给出可用结构时，按日报原样整理，只保留列表事项和产出。 */
+function projectBlockHash(block) {
+  return sha256(block.lines.join('\n').trim())
+}
+
+function dailyProjectSections(item) {
+  const blocks = reportProjectBlocks(dailyContent(item.text))
+  const saved = item.meta?.projectSections
+  if (Array.isArray(saved)) {
+    const used = new Set()
+    const sections = []
+    for (const block of blocks) {
+      const available = saved.filter(row => !used.has(row))
+      const titled = available.filter(row => row.title === block.title)
+      const hash = projectBlockHash(block)
+      const matchingBody = available.filter(row => row.bodyHash === hash)
+      const match = titled.find(row => row.bodyHash === hash)
+        || (titled.length === 1 ? titled[0] : matchingBody.length === 1 ? matchingBody[0] : null)
+      if (!match) continue
+      used.add(match)
+      const keys = Array.isArray(match.keys) && match.keys.length ? match.keys : [match.key]
+      const sourceNames = Array.isArray(match.sourceNames) && match.sourceNames.length ? match.sourceNames : [match.sourceName]
+      sections.push({ ...block, key: match.key, keys, sourceName: match.sourceName, sourceNames, displayName: match.displayName || '' })
+    }
+    return sections
+  }
+  const known = new Map(Object.keys(item.meta?.projects || {}).map(name => [reportProjectKey(name), name]))
+  const titles = blocks.map(block => block.title.split(/[：:]/)[0].trim())
+  const used = new Set(titles.map(reportProjectKey))
+  const unmatched = titles.filter(name => !known.has(reportProjectKey(name)))
+  const remaining = [...known].filter(([key]) => !used.has(key))
+  return blocks.flatMap((block, index) => {
+    const heading = titles[index]
+    const key = reportProjectKey(heading)
+    if (!known.size || known.has(key)) {
+      const sourceName = known.get(key) || heading
+      return [{ ...block, key, keys: [key], sourceName, sourceNames: [sourceName], displayName: '' }]
+    }
+    if (unmatched.length === 1 && remaining.length === 1) {
+      const [[k, sourceName]] = remaining
+      return [{ ...block, key: k, keys: [k], sourceName, sourceNames: [sourceName], displayName: '' }]
+    }
+    return []
+  })
+}
+
+function resolveSectionDisplayName(block, cfg) {
+  const keys = Array.isArray(block.keys) && block.keys.length ? block.keys : [block.key]
+  const sourceNames = Array.isArray(block.sourceNames) && block.sourceNames.length ? block.sourceNames : [block.sourceName]
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]
+    if (Object.hasOwn(cfg?.reportNames || {}, k) && cfg.reportNames[k]) return cfg.reportNames[k]
+  }
+  return reportProjectName(cfg, keys[0], sourceNames[0])
+}
+
+function groupDailyProjects(items, cfg) {
+  const projects = new Map()
+  for (const item of items) for (const block of dailyProjectSections(item)) {
+    const displayName = resolveSectionDisplayName(block, cfg)
+    const groupKey = 'name:' + projectKeyOfName(displayName)
+    if (!projects.has(groupKey)) {
+      projects.set(groupKey, {
+        key: block.key,
+        keys: new Set(),
+        sourceName: block.sourceName,
+        sourceNames: new Set(),
+        name: displayName,
+        blocks: [],
+        sessions: 0,
+        countedDays: new Set(),
+      })
+    }
+    const project = projects.get(groupKey)
+    for (const k of block.keys || [block.key]) project.keys.add(k)
+    for (const sn of block.sourceNames || [block.sourceName]) {
+      project.sourceNames.add(sn)
+      const countKey = item.day + ':' + sn
+      if (!project.countedDays.has(countKey)) {
+        project.countedDays.add(countKey)
+        project.sessions += Number(item.meta?.projects?.[sn] || 0)
+      }
+    }
+    project.blocks.push({ ...block, day: item.day })
+  }
+  return [...projects.values()].map((project, index) => ({
+    key: project.key,
+    keys: [...project.keys],
+    sourceName: project.sourceName,
+    sourceNames: [...project.sourceNames],
+    blocks: project.blocks,
+    sessions: project.sessions,
+    token: 'P' + (index + 1),
+    name: project.name,
+  }))
+}
+
+function cleanProjectHeadingLabel(raw) {
+  return String(raw || '').split(/[：:]/)[0].replace(/[「」『』《》"'“”]/g, '').trim()
+}
+
+function projectMatchesLabel(project, rawLabel) {
+  const label = cleanProjectHeadingLabel(rawLabel)
+  if (!label) return false
+  const token = String(project.token || '').trim()
+  if (token) {
+    if (label === token) return true
+    const stripped = label.replace(/^[【\[\(（]\s*/, '').replace(/\s*[】\]\)）].*$/, '').trim()
+    if (stripped === token) return true
+    if (new RegExp('^' + token + '(?:[\\s.、)）(（【\\[]|$)').test(label)) return true
+  }
+  const normalized = projectKeyOfName(label.replace(/^[【\[]\s*P\d+\s*[】\]]\s*/i, '').replace(/^P\d+[\s.、]+/i, '').trim())
+  if (!normalized) return false
+  if (project.name && normalized === projectKeyOfName(project.name)) return true
+  const sources = Array.isArray(project.sourceNames) && project.sourceNames.length
+    ? project.sourceNames
+    : (project.sourceName ? [project.sourceName] : [])
+  return sources.some(name => normalized === projectKeyOfName(name))
+}
+
+function matchProjectBlock(blocks, project) {
+  const exactToken = blocks.find(block => cleanProjectHeadingLabel(block.title) === project.token)
+  if (exactToken) return exactToken
+  return blocks.find(block => projectMatchesLabel(project, block.title)) || null
+}
+
+/** 仅含“未完成/已启动/整理阶段、无实质交付物”的空壳项目，允许模型在周报中省略。 */
+function isHollowDailyProject(project) {
+  const rawLines = (project.blocks || [])
+    .flatMap(block => block.lines || [])
+    .map(line => String(line || '').trim())
+    .filter(line => line && !/^产出[：:]\s*$/.test(line))
+  if (!rawLines.length) return true
+  const coreLines = rawLines
+    .filter(line => /^\s*(?:[-*+•·]|\d+[.．、)）])\s+/.test(line) || /^(?:产出|交付物|收获)[：:]/.test(line))
+    .map(line => stripListMarker(line))
+    .filter(Boolean)
+  const check = coreLines.length ? coreLines : rawLines.map(line => stripListMarker(line)).filter(Boolean)
+  if (!check.length) return true
+  const hollow = /(未完成|未形成可确认的交付物|未记录后续处理结果|未记录具体改动|均已启动|已启动|处于.{0,12}(?:整理|梳理|排版)阶段|开展.{0,24}(?:梳理|整理)[。.]?$)/
+  return check.every(line => hollow.test(line))
+}
+
+function projectBlockText(block, name) {
+  const summary = block.title.split(/[：:]/).slice(1).join('：').trim()
+  return '### ' + name + (summary ? '：' + summary : '') + '\n\n' + block.lines.join('\n').trim()
+}
+
+/** 模型没给出可用结构时，按日报原样整理，保留固定两章（一、本周工作与进展 + 二、下周计划）。 */
 function projectFallbackWeekly(name, blocks) {
   const details = []
   const plain = []
@@ -2353,30 +2694,75 @@ function projectFallbackWeekly(name, blocks) {
       plain.push(line)
     }
   }
-  const unique = [...new Set(details)].slice(0, 12)
+  const unique = [...new Set(details)].slice(0, 8)
   if (!unique.length) unique.push(clip(plain.join(' '), 300) || '本周日报中有该项目的记录，但缺少可整理的具体事项。')
-  return ['## 一、本周工作与进展', '', '### ' + name + '：本周记录', '', ...unique.map((item, index) => (index + 1) + '. ' + item)].join('\n')
+  return [
+    '## 一、本周工作与进展',
+    '',
+    '### ' + name + '：本周记录',
+    '',
+    ...unique.map((item, index) => (index + 1) + '. ' + item),
+    '',
+    '## 二、下周计划',
+    '',
+    '暂无明确计划。',
+  ].join('\n')
 }
 
-/** 项目周报只保留指定项目的一章，模型若写出多个项目也只取目标项目。 */
-function formatProjectWeekly(text, name) {
+/** 项目周报固定两章：一、本周工作与进展（只取目标项目）；二、下周计划（无有效计划时写“暂无明确计划。”）。 */
+function formatProjectWeekly(text, name, sourceName = '') {
   const sections = splitReportSections(normalizeMarkdown(text))
   const work = sections.find(section => weeklySectionKind(section.title) === 'work')
   if (!work) throw new Error('report-outline-missing-content')
   const projects = parseWeeklyProjects(work.lines)
   if (!projects.length) throw new Error('report-outline-missing-content')
   const target = projectKeyOfName(name)
-  const titleName = project => projectKeyOfName(project.title.split(/[：:]/)[0].replace(/[「」『』《》"'“”]/g, ''))
+  const sourceTarget = sourceName ? projectKeyOfName(sourceName) : ''
+  const titleName = project => projectKeyOfName(project.title.split(/[：:]/)[0].replace(/[「」『』《》【】\[\]"'“”]/g, ''))
   // 模型若擅自换项目名，宁可退回日报兜底，也不能把其他项目的内容挂到当前项目上。
   const chosen = projects.find(project => titleName(project) === target)
-    || (projects.length === 1 && titleName(projects[0]).includes(target) ? projects[0] : null)
+    || (sourceTarget ? projects.find(project => titleName(project) === sourceTarget) : null)
+    || (projects.length === 1 && (titleName(projects[0]).includes(target) || (sourceTarget && titleName(projects[0]).includes(sourceTarget))) ? projects[0] : null)
   if (!chosen) throw new Error('report-outline-project-mismatch')
   const summary = chosen.title.split(/[：:]/).slice(1).join('：').trim()
   const details = chosen.details.slice()
   if (!details.length && chosen.lead) details.push(chosen.lead)
   if (!details.length) throw new Error('report-outline-missing-content')
   const title = name + (summary ? '：' + summary : '')
-  return ['## 一、本周工作与进展', '', '### ' + title, '', ...details.map((item, index) => (index + 1) + '. ' + item)].join('\n')
+
+  const planSection = sections.find(section => weeklySectionKind(section.title) === 'plan')
+  const planItems = []
+  if (planSection) {
+    let activeProject = ''
+    for (const raw of planSection.lines) {
+      const line = raw.trim()
+      if (!line) continue
+      const heading = /^###\s+(.*)$/.exec(line)
+      if (heading) {
+        activeProject = projectKeyOfName(heading[1].trim().replace(/^\d+[.．、)）]\s*/, '').split(/[：:]/)[0].replace(/[「」『』《》【】\[\]"'“”]/g, ''))
+        continue
+      }
+      if (activeProject && activeProject !== target && !activeProject.includes(target) && (!sourceTarget || activeProject !== sourceTarget)) continue
+      const item = stripListMarker(line)
+      if (!item || /^暂无明确计划[。.]?$/.test(item)) continue
+      planItems.push(item)
+    }
+  }
+  const planBody = planItems.length
+    ? planItems.map((item, index) => (index + 1) + '. ' + item).join('\n')
+    : '暂无明确计划。'
+
+  return [
+    '## 一、本周工作与进展',
+    '',
+    '### ' + title,
+    '',
+    ...details.map((item, index) => (index + 1) + '. ' + item),
+    '',
+    '## 二、下周计划',
+    '',
+    planBody,
+  ].join('\n')
 }
 
 function buildProjectInput(project, blocks, missing, absent, cap, range) {
@@ -2385,20 +2771,18 @@ function buildProjectInput(project, blocks, missing, absent, cap, range) {
   lines.push('已读取日报 ' + blocks.length + ' 天：' + blocks.map(item => item.day.slice(5)).join('、'))
   if (missing.length) lines.push('缺日报 ' + missing.length + ' 天：' + missing.map(day => day.slice(5)).join('、'))
   if (absent.length) lines.push('有日报但没有该项目 ' + absent.length + ' 天：' + absent.map(day => day.slice(5)).join('、'))
+  const perDayBudget = Math.max(800, Math.floor(cap / Math.max(1, blocks.length)))
   for (const item of blocks) {
     lines.push('', '=== ' + item.day + ' ' + weekdayOf(dayStart(item.day)) + ' ===')
     lines.push('### ' + project.name)
-    lines.push(String(item.lines.join('\n')).trim())
+    lines.push(summarizeDailySections(String(item.lines.join('\n')).trim(), perDayBudget))
   }
-  const text = lines.join('\n')
-  return text.length <= cap ? text : text.slice(0, cap) + '\n［记录较长，已按预算截断；不据此推断未列出的内容未完成。］'
+  return lines.join('\n')
 }
 
 function projectHeaderOf(project, range, meta) {
   const lines = ['# 项目周报', '']
   lines.push('**项目：** ' + project.name + '  ')
-  const author = String(meta.author || '').trim()
-  if (author) lines.push('**姓名：** ' + author + '  ')
   lines.push('**周报周期：** ' + weeklyPeriodText(range) + '  ')
   lines.push('**提交时间：** ' + clockStamp(Date.parse(meta.generatedAt) || Date.now()) + '  ')
   return lines.join('\n') + '\n\n'
@@ -2548,23 +2932,73 @@ function emptyDailySections() {
   return '本期没有可整理的项目记录。\n'
 }
 
-async function composeDaily(rt, scope, key, range, sessions, meta) {
+async function composeDaily(rt, scope, key, range, sessions, meta, cfg) {
   if (sessions.length === 0) {
     // 项目内没会话就不必花一次模型调用，直接写一份"今天没有"的稿子。
     meta.model = { skipped: true, reason: 'no-session' }
+    meta.projectSections = []
     return headerOf(scope, 'daily', key, range, meta) + emptyDailySections() + '\n'
   }
-  const digest = buildDailyDigest(sessions, range, meta)
-  const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + REPORT_WRITING_RULES + outlineRulesFor(scope, 'daily')
+  // 按最终报告名称合并同映射名项目，避免不同目录映射为同一名称时日报出现重复子项。
+  const groups = new Map()
+  const tagged = sessions.map(session => {
+    const sourceName = session.projectName || session.project
+    const sourceKey = reportProjectKey(sourceName)
+    const displayName = reportProjectName(cfg, sourceKey, sourceName)
+    const groupKey = 'name:' + projectKeyOfName(displayName)
+    if (!groups.has(groupKey)) {
+      groups.set(groupKey, {
+        key: sourceKey,
+        keys: new Set([sourceKey]),
+        sourceName,
+        sourceNames: new Set([sourceName]),
+        token: 'P' + (groups.size + 1),
+        name: displayName,
+      })
+    } else {
+      const existing = groups.get(groupKey)
+      existing.keys.add(sourceKey)
+      existing.sourceNames.add(sourceName)
+    }
+    const { token } = groups.get(groupKey)
+    return { ...session, project: token, projectName: token, projectKey: token }
+  })
+  const projects = [...groups.values()].map(project => ({
+    ...project,
+    keys: [...project.keys],
+    sourceNames: [...project.sourceNames],
+  }))
+  const digest = projects.map(project => `${project.token} = ${project.name}`).join('\n') + '\n\n' + buildDailyDigest(tagged, range, meta)
+  const system = (scope === 'study' ? STUDY_DAILY_SYSTEM : DAILY_SYSTEM) + DAILY_WRITING_RULES + outlineRulesFor(scope, 'daily')
+    + '\n每个项目标题使用输入中的项目名（例如 ### 漏损智能体：主要进展）或对应编号（例如 ### P1：主要进展），冒号后写摘要。不要更换项目、跨项目合并或将任务名作为项目标题。'
   meta.promptHash = sha256(system).slice(0, 8)
+  let blocks = []
   try {
     const out = await callModelWithRetry(rt, system, digest, 3200)
+    blocks = reportProjectBlocks(formatDailyProjects(cleanModelText(out.text)))
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
-    return headerOf(scope, 'daily', key, range, meta) + formatReportBody(cleanModelText(out.text), scope, 'daily') + '\n'
   } catch (error) {
     meta.model = { fallback: true, error: String((error && error.message) || error).slice(0, 160) }
-    return renderDaily('daily', key, sessions, meta, scope)
   }
+  const fallback = reportProjectBlocks(renderDaily('daily', key, tagged, meta, scope))
+  const body = projects.map(project => {
+    const summarized = matchProjectBlock(blocks, project)
+    if (!summarized) meta.model.fallback = true
+    return projectBlockText(summarized || matchProjectBlock(fallback, project), project.name)
+  })
+  meta.projectSections = projects.map((project, index) => {
+    const block = reportProjectBlocks(body[index])[0]
+    return {
+      key: project.key,
+      keys: project.keys,
+      sourceName: project.sourceName,
+      sourceNames: project.sourceNames,
+      displayName: project.name,
+      title: block.title,
+      bodyHash: projectBlockHash(block),
+    }
+  })
+  return headerOf(scope, 'daily', key, range, meta) + body.join('\n\n') + '\n'
 }
 
 async function composeSpan(rt, cfg, scope, period, key, range, meta) {
@@ -2579,15 +3013,16 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
   if (incompleteDays.length) {
     meta.sourceErrors = [{ source: 'daily', message: '以下日报有会话读取错误：' + incompleteDays.map(day => day.slice(5)).join('、') }]
   }
-  const cap = period === 'weekly' ? 1800 : 700
-  const input = buildSpanInput(period, range, items, missing, cap)
+  if (period === 'weekly') return composeWeekly(rt, cfg, scope, key, range, meta, items, missing)
+
+  const input = buildSpanInput(period, range, items, missing, 700)
   const system = (scope === 'study'
-    ? (period === 'weekly' ? STUDY_WEEKLY_SYSTEM : STUDY_MONTHLY_SYSTEM)
-    : (period === 'weekly' ? WEEKLY_SYSTEM : MONTHLY_SYSTEM)) + REPORT_WRITING_RULES + outlineRulesFor(scope, period)
+    ? STUDY_MONTHLY_SYSTEM
+    : MONTHLY_SYSTEM) + SUMMARY_WRITING_RULES + outlineRulesFor(scope, period)
   meta.promptHash = sha256(system).slice(0, 8)
 
   try {
-    const out = await callModelWithRetry(rt, system, input, period === 'weekly' ? 4800 : 5600)
+    const out = await callModelWithRetry(rt, system, input, 5600)
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
     return { text: headerOf(scope, period, key, range, meta) + formatReportBody(cleanModelText(out.text), scope, period) + '\n' }
   } catch (error) {
@@ -2618,6 +3053,69 @@ async function composeSpan(rt, cfg, scope, period, key, range, meta) {
     if (!groups.size) body.push('### 其他工作：本期记录', '', '1. 本期日报没有可提取的项目详情。')
     return { text: headerOf(scope, period, key, range, meta) + formatReportBody(body.join('\n'), scope, period) + '\n' }
   }
+}
+
+async function composeWeekly(rt, cfg, scope, key, range, meta, items, missing) {
+  const projects = groupDailyProjects(items, cfg)
+  const headings = scope === 'work' ? ['一、本周工作与进展', '二、下周计划'] : reportHeadings('weekly')
+  const render = (body, plan) => ({ text: headerOf(scope, 'weekly', key, range, meta)
+    + `## ${headings[0]}\n\n${body}\n\n## ${headings[1]}\n\n${plan}\n` })
+  if (!projects.length) {
+    meta.model = { skipped: true, reason: 'no-project-records' }
+    return render('本周日报中没有可整理的项目记录。', '暂无明确计划。')
+  }
+  const input = [
+    `周期：${weeklyPeriodText(range)}`,
+    `已读取日报 ${items.length} 天，缺日报 ${missing.length} 天`,
+    ...projects.map(project => {
+      const days = new Set(project.blocks.map(block => block.day)).size
+      const counts = `${days} 天有记录` + (project.sessions ? `，${project.sessions} 个会话` : '')
+      const body = project.blocks.map(block => `### ${block.day}\n${block.lines.join('\n').trim()}`).join('\n\n')
+      const budget = Math.min(4800, Math.max(450, Math.floor(24000 / projects.length)))
+      return `【${project.token}】${project.name}（${counts}）\n${summarizeDailySections(body, budget)}`
+    }),
+  ].join('\n\n')
+  const system = (scope === 'study' ? STUDY_WEEKLY_SYSTEM : WEEKLY_SYSTEM) + SUMMARY_WRITING_RULES + outlineRulesFor(scope, 'weekly')
+    + '\n输入已按项目分组。每个项目标题使用输入中的项目名（例如 ### 漏损智能体：本周核心进展）或对应编号（例如 ### P1：本周核心进展），只整理该分组下的日报记录，禁止跨项目合并或新增分类；若某项目全周仅有“未完成/已启动、无实质进展”的空壳记录，可直接省略。下周计划按项目写时，项目标题同样使用项目名或编号。'
+  meta.promptHash = sha256(system).slice(0, 8)
+  let blocks = []
+  let plan = '暂无明确计划。'
+  let modelSucceeded = false
+  try {
+    const out = await callModelWithRetry(rt, system, input, 4800)
+    const sections = splitReportSections(normalizeMarkdown(cleanModelText(out.text)))
+    const work = sections.find(section => weeklySectionKind(section.title) === 'work')
+    blocks = work ? parseWeeklyProjects(work.lines).map(project => ({
+      title: project.title,
+      lines: (project.details.length ? project.details : [project.lead].filter(Boolean)).map((line, index) => `${index + 1}. ${line}`),
+    })).filter(block => block.lines.length) : []
+    const plans = sections.find(section => weeklySectionKind(section.title) === 'plan')
+    if (plans) {
+      plan = weeklyPlanText(parseWeeklyPlans(plans.lines).flatMap(group => {
+        if (!group.project) return [group]
+        const matched = projects.find(project => projectMatchesLabel(project, group.project))
+        return matched ? [{ ...group, project: matched.name }] : []
+      }))
+    }
+    modelSucceeded = true
+    meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
+  } catch (error) {
+    meta.model = { fallback: true, error: String((error && error.message) || error).slice(0, 240) }
+  }
+  const matchedAny = modelSucceeded && projects.some(project => Boolean(matchProjectBlock(blocks, project)))
+  const body = []
+  for (const project of projects) {
+    const block = matchProjectBlock(blocks, project)
+    if (block) {
+      body.push(projectBlockText(block, project.name))
+      continue
+    }
+    if (matchedAny && isHollowDailyProject(project)) continue
+    meta.model.fallback = true
+    body.push(reportProjectBlocks(projectFallbackWeekly(project.token, project.blocks))
+      .map(item => projectBlockText(item, project.name)).join('\n\n'))
+  }
+  return render(body.join('\n\n'), plan)
 }
 
 async function generate(rt, cfg, scope, period, key, trigger) {
@@ -2667,7 +3165,7 @@ async function generate(rt, cfg, scope, period, key, trigger) {
 
   let text
   if (period === 'daily') {
-    text = await composeDaily(rt, scope, key, range, sessions, meta)
+    text = await composeDaily(rt, scope, key, range, sessions, meta, cfg)
   } else {
     const composed = await composeSpan(rt, cfg, scope, period, key, range, meta)
     if (composed.error) {
@@ -2709,20 +3207,25 @@ async function generateProject(rt, cfg, projectPath, key, trigger) {
   const blocks = []
   const used = []
   const absent = []
+  const targetNameKey = projectKeyOfName(project.name)
   for (const item of items) {
-    const block = extractDailyProject(item.text, project.sourceName)
-    if (!block) {
+    const own = dailyProjectSections(item).filter(block => {
+      if (block.key === project.key || block.keys?.includes(project.key)) return true
+      const mapped = resolveSectionDisplayName(block, cfg)
+      return projectKeyOfName(mapped) === targetNameKey
+    })
+    if (!own.length) {
       absent.push(item.day)
       continue
     }
     used.push(item.day)
-    blocks.push({ day: item.day, ...block })
+    blocks.push({ day: item.day, title: own[0].title, lines: own.flatMap(block => block.lines) })
   }
   if (!blocks.length) {
     return {
       ok: false,
       error: 'no-project-daily',
-      message: '本周工作日报中没有「' + project.sourceName + '」项目的记录。请确认项目文件夹名与日报项目标题一致，并已加入工作项目范围。',
+      message: '本周工作日报中没有「' + project.sourceName + '」项目的记录。请确认该项目已纳入工作项目范围，且本周有工作日报。',
     }
   }
 
@@ -2744,14 +3247,14 @@ async function generateProject(rt, cfg, projectPath, key, trigger) {
     meta.sourceErrors = [{ source: 'daily', message: '以下日报有会话读取错误：' + incompleteDays.map(day => day.slice(5)).join('、') }]
   }
 
-  const input = buildProjectInput(project, blocks, missing, absent, 2400, range)
-  const system = PROJECT_WEEKLY_SYSTEM + REPORT_WRITING_RULES + PROJECT_WEEKLY_OUTLINE_RULES
+  const input = buildProjectInput(project, blocks, missing, absent, 12000, range)
+  const system = PROJECT_WEEKLY_SYSTEM + SUMMARY_WRITING_RULES + PROJECT_WEEKLY_OUTLINE_RULES
   meta.promptHash = sha256(system).slice(0, 8)
   let text
   try {
     const out = await callModelWithRetry(rt, system, input, 4800)
     meta.model = { provider: out.provider, model: out.model, fallback: false, finish: out.finish && out.finish.kind, usage: out.usage }
-    text = projectHeaderOf(project, range, meta) + formatProjectWeekly(cleanModelText(out.text), project.name) + '\n'
+    text = projectHeaderOf(project, range, meta) + formatProjectWeekly(cleanModelText(out.text), project.name, project.sourceName) + '\n'
   } catch (error) {
     meta.model = { fallback: true, error: String((error && error.message) || error).slice(0, 240) }
     text = projectHeaderOf(project, range, meta) + projectFallbackWeekly(project.name, blocks) + '\n'
@@ -2773,7 +3276,7 @@ async function generateAllProjects(rt, cfg, key, trigger) {
   if (!cfg.outputs.length) return { ok: false, error: 'no-output', message: '请先设置报告保存位置。' }
   const results = []
   for (const item of cfg.projectReports) {
-    const project = projectOf(item)
+    const project = projectOf(item, cfg)
     const result = await generateProject(rt, cfg, project.path, key, trigger)
     results.push({
       project: { name: project.name, sourceName: project.sourceName, path: project.path },
@@ -2854,7 +3357,7 @@ async function runProjectTasks(rt, cfg, now) {
   const state = await loadJson(stateFile(), {})
   const minute = String(Math.floor(now / 60_000))
   for (const item of cfg.projectReports) {
-    const project = projectOf(item)
+    const project = projectOf(item, cfg)
     const task = projectScheduleOf(cfg, project)
     if (!task.enabled) continue
     const cron = parseCron(task.cron)
@@ -3145,14 +3648,14 @@ export function apply(ctx, rawConfig) {
         try {
           if (req.method === 'GET') {
             const cfg = await loadConfig(rt)
-            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, projectReports: cfg.projectReports, projectSchedules: cfg.projectSchedules, schedule: cfg.schedule, schedules: cfg.schedules })
+            return send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, projectReports: cfg.projectReports, reportNames: cfg.reportNames, projectSchedules: cfg.projectSchedules, schedule: cfg.schedule, schedules: cfg.schedules })
           }
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method-not-allowed' })
           const body = await readBody(req)
           const parsed = body ? JSON.parse(body) : {}
           const cfg = await updateConfig(rt, parsed)
           if (cfg && cfg.ok === false) return send(res, 400, cfg)
-          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, projectReports: cfg.projectReports, projectSchedules: cfg.projectSchedules, schedule: cfg.schedule, schedules: cfg.schedules })
+          send(res, 200, { ok: true, sources: cfg.sources, outputs: cfg.outputs, projects: cfg.projects, projectRoots: cfg.projectRoots, projectReports: cfg.projectReports, reportNames: cfg.reportNames, projectSchedules: cfg.projectSchedules, schedule: cfg.schedule, schedules: cfg.schedules })
         } catch (error) {
           send(res, 400, { ok: false, error: String((error && error.message) || error) })
         }
